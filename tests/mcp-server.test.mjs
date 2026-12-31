@@ -147,7 +147,7 @@ test("MCP server works E2E with newline-delimited JSON-RPC", async () => {
     assert.equal(res.messages.length, 6);
 
     const init = res.messages.find((m) => m.id === 1).result;
-    assert.equal(init.serverInfo.version, "0.1.1");
+    assert.equal(init.serverInfo.version, "0.1.2");
     assert.equal(typeof init.instructions, "string");
     assert.ok(init.instructions.includes("route_recommend"));
     assert.ok(init.instructions.includes("delegateTarget"));
@@ -185,6 +185,114 @@ test("MCP server works E2E with Content-Length framing", async () => {
     assert.equal(res.messages[0].result.serverInfo.name, "t3-smart-router");
     const quota = JSON.parse(res.messages[1].result.content[0].text);
     assert.equal(quota.pools.codex.fiveHourUsed, 5);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("MCP server spreads consecutive parallel route_recommend calls and releases lease on outcome", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "t3-sr-burst-"));
+  fs.mkdirSync(path.join(home, "caches"), { recursive: true });
+  fs.writeFileSync(
+    path.join(home, "caches", "antigravity.json"),
+    JSON.stringify({
+      driver: "antigravity",
+      instanceId: "antigravity",
+      installed: true,
+      status: "ready",
+      models: [
+        {
+          slug: "claude-opus-5-5",
+          name: "Claude Opus 5.5",
+          capabilities: {
+            optionDescriptors: [
+              { id: "thought_level", type: "select", options: [{ id: "low" }, { id: "medium" }, { id: "high" }] },
+            ],
+          },
+        },
+      ],
+      usageLimits: {
+        windows: [
+          { id: "3p-5h", kind: "session", windowDurationMins: 300, usedPercent: 0 },
+          { id: "3p-weekly", kind: "weekly", windowDurationMins: 10080, usedPercent: 0 },
+        ],
+      },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(home, "caches", "codex.json"),
+    JSON.stringify({
+      driver: "codex",
+      instanceId: "codex",
+      installed: true,
+      status: "ready",
+      models: [
+        {
+          slug: "gpt-6.3-astra",
+          name: "GPT-6.3-Astra",
+          capabilities: {
+            optionDescriptors: [
+              { id: "reasoningEffort", type: "select", options: [{ id: "low" }, { id: "medium" }, { id: "high" }] },
+            ],
+          },
+        },
+      ],
+      usageLimits: {
+        windows: [
+          { id: "primary", kind: "session", windowDurationMins: 300, usedPercent: 0 },
+          { id: "secondary", kind: "weekly", windowDurationMins: 10080, usedPercent: 0 },
+        ],
+      },
+    }),
+  );
+
+  try {
+    const res = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [MCP_BIN], {
+        env: { ...process.env, T3CODE_HOME: home },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => (stdout += d.toString("utf8")));
+      child.stderr.on("data", (d) => (stderr += d.toString("utf8")));
+      child.on("error", reject);
+      child.on("close", (code) => {
+        resolve({
+          code,
+          stderr,
+          messages: stdout.trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)),
+        });
+      });
+
+      const reqs = [
+        { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "route_recommend", arguments: { task: "Build responsive dashboard modal", role: "implementer" } } },
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "route_recommend", arguments: { task: "Build API endpoint in Node", role: "implementer" } } },
+        { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "quota_status", arguments: {} } },
+        { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "route_record_outcome", arguments: { instanceId: "codex", model: "gpt-6.3-astra", useCase: "frontend_ui", success: false, failureType: "quota", reason: "5h limit" } } },
+        { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "quota_status", arguments: {} } },
+      ];
+      for (const r of reqs) child.stdin.write(`${JSON.stringify(r)}\n`);
+      child.stdin.end();
+    });
+
+    assert.equal(res.code, 0);
+    assert.equal(res.stderr, "");
+    const rec1 = JSON.parse(res.messages.find((m) => m.id === 2).result.content[0].text);
+    const rec2 = JSON.parse(res.messages.find((m) => m.id === 3).result.content[0].text);
+    assert.notEqual(rec1.recommended.pool, rec2.recommended.pool);
+
+    const qBefore = JSON.parse(res.messages.find((m) => m.id === 4).result.content[0].text);
+    assert.equal(qBefore.pools.codex.inFlightCount, 1);
+    assert.equal(qBefore.pools["antigravity:3p"].inFlightCount, 1);
+
+    const tel = JSON.parse(res.messages.find((m) => m.id === 5).result.content[0].text);
+    assert.equal(tel.countedInQuality, false);
+    assert.equal(tel.failureType, "quota");
+
+    const qAfter = JSON.parse(res.messages.find((m) => m.id === 6).result.content[0].text);
+    assert.equal(qAfter.pools.codex.inFlightCount, 0);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

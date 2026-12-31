@@ -99,8 +99,11 @@ Keep personal preferences out of the repo defaults. See [`examples/smart-router.
 - `forcedEfforts`: pin specific model slugs to an effort level (must be supported by that model's live option descriptor).
 - `disabledModels`: exclude by slug (`"gpt-6-luna"`) or instance/slug (`"codex/gpt-6-luna"`).
 - `disabledInstances`: skip whole provider instances (e.g., `"claude-personal"`).
+- `poolRules`: restrict or weight specific pools (wildcards like `"*:3p"` supported) with `allowedRoles`, `allowedUseCases`, `maxEffort`, `maxParallel`, and `capacityWeight`. Built-in defaults keep `"*:3p"` conservative (`capacityWeight: 0.45`, `maxParallel: 1`) without blocking Antigravity-only setups.
 - `roleFloors`: override minimum effective benchmark score per task type before falling back.
 - `staleAfterDays`: days before `model-radar` treats benchmark data as stale (default `7`).
+
+In addition, the MCP server tracks short-lived in-memory **in-flight burst leases** to spread parallel `delegate_task` calls across pools before provider caches refresh, and `route_record_outcome` supports `failureType: "quality" | "quota" | "infra"` (auto-detected from `reason` when omitted) so quota/rate-limit walls never penalize model quality scores.
 
 ## Universal Provider & Multi-Account Discovery
 

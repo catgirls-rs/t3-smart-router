@@ -6,6 +6,15 @@
   },
   "disabledModels": [],
   "disabledInstances": [],
+  "poolRules": {
+    "antigravity:3p": {
+      "allowedRoles": ["quick"],
+      "allowedUseCases": ["fast_iteration"],
+      "maxEffort": "medium",
+      "maxParallel": 1,
+      "capacityWeight": 0.35
+    }
+  },
   "roleFloors": {
     "backend_coding": 78,
     "frontend_ui": 78,

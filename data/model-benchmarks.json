@@ -29,6 +29,12 @@
     "canaryMinRuns": 5,
     "staleAfterDays": 7
   },
+  "defaultPoolRules": {
+    "*:3p": {
+      "capacityWeight": 0.45,
+      "maxParallel": 1
+    }
+  },
   "effortCalibration": {
     "burnMultipliers": {
       "low": 0.45,

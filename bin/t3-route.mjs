@@ -12,7 +12,7 @@ import {
   scanModelRadar,
 } from "../src/router-engine.mjs";
 
-const VERSION = "0.1.1";
+const VERSION = "0.1.2";
 const args = process.argv.slice(2);
 const cmd = args[0] ?? "--help";
 
@@ -192,6 +192,7 @@ if (cmd === "recommend") {
     const otherLabs = distinctLabs.filter((l) => l !== excludeLab);
     list = rankModelsForUseCase({
       useCase: uc,
+      role,
       liveState,
       benchmarks,
       telemetry,

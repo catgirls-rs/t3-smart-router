@@ -8,20 +8,42 @@ import {
   readTelemetry,
   readUserConfig,
   recordTelemetry,
+  resolvePoolRule,
   scanModelRadar,
   USE_CASES,
 } from "./router-engine.mjs";
 
 const SERVER_INFO = {
   name: "t3-smart-router",
-  version: "0.1.1",
+  version: "0.1.2",
 };
+
+const DEFAULT_LEASE_TTL_MS = 10 * 60 * 1000;
+const defaultInFlightState = [];
+
+function pruneAndCountLeases(state, nowMs) {
+  for (let i = state.length - 1; i >= 0; i -= 1) {
+    if (!state[i] || state[i].expiresAt <= nowMs) state.splice(i, 1);
+  }
+  const counts = {};
+  for (const lease of state) {
+    counts[lease.pool] = (counts[lease.pool] ?? 0) + 1;
+  }
+  return counts;
+}
+
+function releaseLease(state, modelKey) {
+  const idx = state.findIndex((l) => l.modelKey === modelKey);
+  if (idx !== -1) state.splice(idx, 1);
+}
 
 export const SERVER_INSTRUCTIONS = [
   "Automatic model & effort routing via t3-smart-router:",
-  "- Before calling `delegate_task`, call `route_recommend` with the concrete `task` and `role` (`planner`, `implementer`, `auditor`, or `quick`), then pass its returned `delegateTarget` into `delegate_task.target`.",
-  "- For code reviews/audits after an implementation, call `route_recommend` with `role: \"auditor\"` and `excludeLab` set to the implementer's lab so audits are cross-family.",
-  "- Call `quota_status` when checking remaining 5h/weekly capacity across pools.",
+  "- For any non-trivial request (coding, solving workshops/exercises, debugging, UI, architecture, refactors, or analyzing attached files) — even when the user does NOT explicitly mention delegation — briefly inspect any attached files to understand the domain, then call `route_recommend` FIRST with a concrete `task` description and `role` (`planner`, `implementer`, `auditor`, or `quick`). Skip only for trivial greetings or 1-line factual questions.",
+  "- If `route_recommend` selects a better-suited model or less-used quota pool and `delegate_task` is available, proactively delegate execution via `delegate_task` passing the returned `delegateTarget` (`providerInstanceId`, `model`, `options`) directly into `delegate_task.target` along with full context and attached file paths.",
+  "- Before any `delegate_task` call, always use `route_recommend` first to pick the optimal target.",
+  "- For verification/audits after an implementation or solution, call `route_recommend` with `role: \"auditor\"` and `excludeLab` set to the implementer's lab so audits are cross-family.",
+  "- Call `quota_status` before parallel planning or whenever checking remaining 5h/weekly capacity across pools.",
   "- Never switch models mid-thread (preserves prompt cache); route per phase or delegated subtask instead.",
   "- After a delegated task finishes, call `route_record_outcome` with its outcome (`success`, and `auditClean` when audited) so routing improves from local telemetry.",
 ].join("\n");
@@ -86,6 +108,11 @@ export const TOOLS = [
         useCase: { type: "string", enum: USE_CASES },
         role: { type: "string", description: "planner, implementer, auditor, or quick." },
         success: { type: "boolean" },
+        failureType: {
+          type: "string",
+          enum: ["quality", "quota", "infra"],
+          description: "Classify failures so quota/rate-limit walls do not penalize model quality scores.",
+        },
         auditClean: { type: "boolean" },
         reason: { type: "string" },
       },
@@ -139,6 +166,7 @@ function summarizeCandidate(c) {
     effectiveBenchmarkScore: c.effectiveBenchmarkScore,
     efficiencyPenalty: c.efficiencyPenalty,
     quotaAdjustment: c.quotaAdjustment,
+    inFlightPenalty: c.inFlightPenalty ?? 0,
     diversityBonus: c.diversityBonus,
     totalScore: c.totalScore,
     isNewProvisional: c.isNewProvisional,
@@ -147,8 +175,13 @@ function summarizeCandidate(c) {
   };
 }
 
-function handleQuotaStatus(opts) {
-  const live = readLiveProviderState(opts);
+function handleQuotaStatus(opts = {}) {
+  const nowMs = opts.nowFn ? opts.nowFn() : Date.now();
+  const state = Array.isArray(opts.inFlightState) ? opts.inFlightState : defaultInFlightState;
+  const inFlightByPool = pruneAndCountLeases(state, nowMs);
+  const config = readUserConfig(opts);
+  const benchmarks = readBenchmarks({ ...opts, configOverride: config });
+  const live = readLiveProviderState({ ...opts, configOverride: config });
   const activePools = Object.values(live.pools).filter((p) => p.available && p.hasUsageLimits !== false);
   const avgWeeklyUsed =
     activePools.length > 0
@@ -158,9 +191,11 @@ function handleQuotaStatus(opts) {
   const pools = {};
   const entries = [];
   for (const [name, pool] of Object.entries(live.pools)) {
-    const q = computeQuotaAdjustment(pool, avgWeeklyUsed);
+    const poolRule = resolvePoolRule(name, benchmarks, config);
+    const q = computeQuotaAdjustment(pool, avgWeeklyUsed, poolRule);
     pools[name] = {
       ...pool,
+      inFlightCount: inFlightByPool[name] ?? 0,
       quotaAdjustment: q.adjustment,
       quotaDetail: q.detail,
     };
@@ -204,13 +239,27 @@ function handleRouteRecommend(args = {}, opts = {}) {
       ? args.excludeLab.trim().toLowerCase()
       : null;
 
-  const plan = buildRoutingPlan({ ...opts, task, taskType, mode, budgetProfile, configOverride: config });
+  const nowMs = opts.nowFn ? opts.nowFn() : Date.now();
+  const state = Array.isArray(opts.inFlightState) ? opts.inFlightState : defaultInFlightState;
+  const leaseTtlMs = typeof opts.leaseTtlMs === "number" ? opts.leaseTtlMs : DEFAULT_LEASE_TTL_MS;
+  const inFlightByPool = pruneAndCountLeases(state, nowMs);
+
+  const plan = buildRoutingPlan({
+    ...opts,
+    task,
+    taskType,
+    mode,
+    budgetProfile,
+    configOverride: config,
+    inFlightByPool,
+    nowMs,
+  });
   let candidates = plan[role] ?? plan.implementer;
 
   if (excludeLab) {
     const benchmarks = readBenchmarks({ ...opts, configOverride: config });
     const telemetry = readTelemetry(opts);
-    const liveState = readLiveProviderState({ ...opts, configOverride: config });
+    const liveState = readLiveProviderState({ ...opts, configOverride: config, nowMs });
     const useCase =
       role === "auditor"
         ? "debugging_audit"
@@ -227,6 +276,7 @@ function handleRouteRecommend(args = {}, opts = {}) {
     const otherLabs = distinctLabs.filter((l) => l !== excludeLab);
     candidates = rankModelsForUseCase({
       useCase,
+      role,
       liveState,
       benchmarks,
       telemetry,
@@ -235,6 +285,7 @@ function handleRouteRecommend(args = {}, opts = {}) {
       diversityBonusLabs: role === "auditor" ? otherLabs : [],
       preferFast: role === "quick" || mode === "quick",
       budgetProfile: plan.budgetProfile,
+      inFlightByPool,
     }).ranked.slice(0, 6);
   }
 
@@ -242,6 +293,12 @@ function handleRouteRecommend(args = {}, opts = {}) {
   if (!top) {
     throw new Error("No eligible models available in ready provider caches.");
   }
+
+  state.push({
+    pool: top.pool,
+    modelKey: `${top.instanceId}/${top.model}`,
+    expiresAt: nowMs + leaseTtlMs,
+  });
 
   return {
     checkedAt: plan.checkedAt,
@@ -260,13 +317,18 @@ function handleRouteRecommend(args = {}, opts = {}) {
 }
 
 function handleRecordOutcome(args = {}, opts = {}) {
+  const instanceId = String(args.instanceId ?? "");
+  const model = String(args.model ?? "");
+  const state = Array.isArray(opts.inFlightState) ? opts.inFlightState : defaultInFlightState;
+  releaseLease(state, `${instanceId}/${model}`);
   return recordTelemetry(
     {
-      instanceId: String(args.instanceId ?? ""),
-      model: String(args.model ?? ""),
+      instanceId,
+      model,
       useCase: String(args.useCase ?? "backend_coding"),
       role: typeof args.role === "string" ? args.role : "delegate",
       success: args.success !== false,
+      failureType: typeof args.failureType === "string" ? args.failureType : undefined,
       auditClean: typeof args.auditClean === "boolean" ? args.auditClean : undefined,
       reason: typeof args.reason === "string" ? args.reason : undefined,
     },
@@ -369,6 +431,10 @@ export function handleRpcMessage(msg, opts = {}) {
 }
 
 export function startMcpServer(opts = {}) {
+  const sessionOpts = {
+    ...opts,
+    inFlightState: Array.isArray(opts.inFlightState) ? opts.inFlightState : [],
+  };
   let framingMode = null;
   let buffer = Buffer.alloc(0);
 
@@ -411,7 +477,7 @@ export function startMcpServer(opts = {}) {
         const bodyStr = buffer.subarray(headerEnd + endLen, msgEnd).toString("utf8");
         buffer = buffer.subarray(msgEnd);
         try {
-          const response = handleRpcMessage(JSON.parse(bodyStr), opts);
+          const response = handleRpcMessage(JSON.parse(bodyStr), sessionOpts);
           writeMessage(response);
         } catch (err) {
           process.stderr.write(`[t3-smart-router] invalid JSON body: ${err}\n`);
@@ -424,7 +490,7 @@ export function startMcpServer(opts = {}) {
         buffer = buffer.subarray(nlIdx + 1);
         if (!line) continue;
         try {
-          const response = handleRpcMessage(JSON.parse(line), opts);
+          const response = handleRpcMessage(JSON.parse(line), sessionOpts);
           writeMessage(response);
         } catch (err) {
           process.stderr.write(`[t3-smart-router] invalid JSON line: ${err}\n`);

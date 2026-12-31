@@ -263,3 +263,129 @@ test("Bayesian telemetry persists inside isolated temp T3CODE_HOME and shifts sc
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("classifyTaskType handles SI.ERROR/IFERROR and Excel/CSV analytics without audit false positive", () => {
+  assert.equal(
+    classifyTaskType("Solve Excel CSV workshop with SI.ERROR/IFERROR formulas and PivotTables"),
+    "backend_coding",
+  );
+  assert.equal(
+    classifyTaskType("Perform a strict OOXML and formula audit of Taller.xlsx"),
+    "debugging_audit",
+  );
+});
+
+test("poolRules restrict antigravity:3p to quick/fast_iteration capped at medium while allowing fallback", () => {
+  const freshPool = {
+    available: true, hasUsageLimits: true, fiveHourUsed: 0, weeklyUsed: 0, usedPercent: 0,
+    fiveHourResetsAt: null, weeklyResetsAt: null, elapsedWeeklyPct: null, hoursToWeeklyReset: null, paceDelta: null,
+  };
+  const liveStateOverride = {
+    checkedAt: new Date().toISOString(),
+    pools: {
+      "antigravity:3p": freshPool,
+      codex: { ...freshPool, weeklyUsed: 10, usedPercent: 10 },
+      claudeAgent: { ...freshPool, weeklyUsed: 40, usedPercent: 40 },
+    },
+    catalog: [
+      { driver: "antigravity", instanceId: "antigravity", model: "claude-opus-5-5", pool: "antigravity:3p", effortOptionId: "thought_level", allowedEfforts: ["low", "medium", "high"] },
+      { driver: "antigravity", instanceId: "antigravity", model: "claude-sonnet-5-5", pool: "antigravity:3p", effortOptionId: "thought_level", allowedEfforts: ["low", "medium", "high"] },
+      { driver: "codex", instanceId: "codex", model: "gpt-6.3-astra", pool: "codex", effortOptionId: "reasoningEffort", allowedEfforts: ["low", "medium", "high", "xhigh"] },
+      { driver: "claudeAgent", instanceId: "claudeAgent", model: "claude-opus-5-6", pool: "claudeAgent", effortOptionId: "effort", allowedEfforts: ["low", "medium", "high", "xhigh"] },
+    ],
+  };
+  const configOverride = {
+    poolRules: {
+      "antigravity:3p": {
+        allowedRoles: ["quick"],
+        allowedUseCases: ["fast_iteration"],
+        maxEffort: "medium",
+        maxParallel: 1,
+        capacityWeight: 0.35,
+      },
+    },
+  };
+
+  const plan = buildRoutingPlan({
+    task: "Build responsive dashboard modal",
+    liveStateOverride,
+    configOverride,
+  });
+  assert.notEqual(plan.implementer[0].pool, "antigravity:3p");
+  assert.notEqual(plan.planner[0].pool, "antigravity:3p");
+  assert.notEqual(plan.auditor[0].pool, "antigravity:3p");
+  const quick3p = plan.quick.find((c) => c.pool === "antigravity:3p");
+  assert.ok(quick3p, "expected antigravity:3p to remain eligible for quick role");
+  assert.ok(["low", "medium"].includes(quick3p.effort), `expected <= medium effort, got ${quick3p.effort}`);
+});
+
+test("in-flight parallel spread shifts second burst call off capped pool", () => {
+  const freshPool = {
+    available: true, hasUsageLimits: true, fiveHourUsed: 0, weeklyUsed: 0, usedPercent: 0,
+    fiveHourResetsAt: null, weeklyResetsAt: null, elapsedWeeklyPct: null, hoursToWeeklyReset: null, paceDelta: null,
+  };
+  const liveStateOverride = {
+    checkedAt: new Date().toISOString(),
+    pools: {
+      "antigravity:3p": freshPool,
+      codex: { ...freshPool, weeklyUsed: 5, usedPercent: 5 },
+    },
+    catalog: [
+      { driver: "antigravity", instanceId: "antigravity", model: "claude-opus-5-5", pool: "antigravity:3p", effortOptionId: "thought_level", allowedEfforts: ["low", "medium", "high"] },
+      { driver: "codex", instanceId: "codex", model: "gpt-6.3-astra", pool: "codex", effortOptionId: "reasoningEffort", allowedEfforts: ["low", "medium", "high"] },
+    ],
+  };
+
+  // Default *:3p rule sets maxParallel: 1
+  const burstPlan = buildRoutingPlan({
+    task: "Build responsive dashboard modal",
+    liveStateOverride,
+    configOverride: {},
+    inFlightByPool: { "antigravity:3p": 1 },
+  });
+  assert.equal(burstPlan.implementer[0].pool, "codex");
+  const capped = burstPlan.implementer.find((c) => c.pool === "antigravity:3p");
+  assert.equal(capped.inFlightPenalty, -45);
+});
+
+test("recordTelemetry ignores quota and infra failures for quality score", () => {
+  const home = makeTempHome();
+  try {
+    const q1 = recordTelemetry(
+      {
+        instanceId: "antigravity",
+        model: "claude-opus-5-5",
+        useCase: "frontend_ui",
+        role: "implementer",
+        success: false,
+        reason: "antigravity:3p 5-hour third-party quota limit reached mid-run",
+      },
+      { t3Home: home },
+    );
+    const q2 = recordTelemetry(
+      {
+        instanceId: "antigravity",
+        model: "claude-opus-5-5",
+        useCase: "frontend_ui",
+        role: "implementer",
+        success: false,
+        failureType: "quota",
+        reason: "stopped early",
+      },
+      { t3Home: home },
+    );
+    assert.equal(q1.countedInQuality, false);
+    assert.equal(q1.failureType, "quota");
+    assert.equal(q2.countedInQuality, false);
+    assert.equal(q2.bucket.runs, 0);
+    assert.equal(q2.bucket.quotaFailures, 2);
+
+    const telemetry = JSON.parse(fs.readFileSync(q2.telemetryPath, "utf8"));
+    assert.equal(
+      computeTelemetryAdjustment(telemetry, "antigravity/claude-opus-5-5", "frontend_ui"),
+      0,
+    );
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -120,6 +120,10 @@ export function readUserConfig({ t3Home, configPath } = {}) {
     disabledInstances: Array.isArray(raw.disabledInstances)
       ? raw.disabledInstances.filter((x) => typeof x === "string")
       : [],
+    poolRules:
+      raw.poolRules && typeof raw.poolRules === "object" && !Array.isArray(raw.poolRules)
+        ? raw.poolRules
+        : {},
     roleFloors:
       raw.roleFloors && typeof raw.roleFloors === "object" && !Array.isArray(raw.roleFloors)
         ? raw.roleFloors
@@ -191,6 +195,41 @@ export function readTelemetry(opts = {}) {
   });
 }
 
+function wildcardMatches(pattern, value) {
+  if (pattern === value) return true;
+  if (!pattern.includes("*")) return false;
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`).test(value);
+}
+
+export function resolvePoolRule(poolName, benchmarks = {}, config = {}) {
+  const merged = {};
+  const sources = [benchmarks?.defaultPoolRules, config?.poolRules];
+  for (const src of sources) {
+    if (!src || typeof src !== "object") continue;
+    for (const [pattern, rule] of Object.entries(src)) {
+      if (!rule || typeof rule !== "object" || pattern === poolName || !pattern.includes("*")) continue;
+      if (wildcardMatches(pattern, poolName)) Object.assign(merged, rule);
+    }
+    if (src[poolName] && typeof src[poolName] === "object") {
+      Object.assign(merged, src[poolName]);
+    }
+  }
+  return merged;
+}
+
+const QUOTA_FAILURE_RE = /\b(quota|rate[- ]?limit|5[- ]?hour|weekly limit|usage limit|429|capacity|exhausted|cooldown|third-party quota)\b/i;
+const INFRA_FAILURE_RE = /\b(timeout|timed out|network|econn|502|503|504|process exited)\b/i;
+
+export function classifyFailureType(entry) {
+  if (entry.success !== false) return null;
+  if (["quality", "quota", "infra"].includes(entry.failureType)) return entry.failureType;
+  const reason = typeof entry.reason === "string" ? entry.reason : "";
+  if (QUOTA_FAILURE_RE.test(reason)) return "quota";
+  if (INFRA_FAILURE_RE.test(reason)) return "infra";
+  return "quality";
+}
+
 export function recordTelemetry(entry, opts = {}) {
   const nowIso = new Date().toISOString();
   const telemetryPath = resolveTelemetryPath(opts);
@@ -207,16 +246,30 @@ export function recordTelemetry(entry, opts = {}) {
       successes: 0,
       audits: 0,
       cleanAudits: 0,
+      quotaFailures: 0,
+      infraFailures: 0,
       lastRunAt: null,
     };
   }
 
   const bucket = data.stats[modelKey][useCase];
-  bucket.runs += 1;
-  if (entry.success !== false) bucket.successes += 1;
-  if (typeof entry.auditClean === "boolean") {
-    bucket.audits += 1;
-    if (entry.auditClean) bucket.cleanAudits += 1;
+  if (typeof bucket.quotaFailures !== "number") bucket.quotaFailures = 0;
+  if (typeof bucket.infraFailures !== "number") bucket.infraFailures = 0;
+
+  const failureType = classifyFailureType(entry);
+  const countedInQuality = failureType !== "quota" && failureType !== "infra";
+
+  if (countedInQuality) {
+    bucket.runs += 1;
+    if (entry.success !== false) bucket.successes += 1;
+    if (typeof entry.auditClean === "boolean") {
+      bucket.audits += 1;
+      if (entry.auditClean) bucket.cleanAudits += 1;
+    }
+  } else if (failureType === "quota") {
+    bucket.quotaFailures += 1;
+  } else if (failureType === "infra") {
+    bucket.infraFailures += 1;
   }
   bucket.lastRunAt = nowIso;
 
@@ -226,13 +279,14 @@ export function recordTelemetry(entry, opts = {}) {
     useCase,
     role: entry.role ?? "unknown",
     success: entry.success !== false,
+    failureType,
     auditClean: typeof entry.auditClean === "boolean" ? entry.auditClean : null,
     reason: entry.reason ?? null,
   });
   data.recent = data.recent.slice(0, 120);
   data.updatedAt = nowIso;
   safeWriteJson(telemetryPath, data);
-  return { recorded: true, modelKey, useCase, bucket, telemetryPath };
+  return { recorded: true, countedInQuality, failureType, modelKey, useCase, bucket, telemetryPath };
 }
 
 export function upsertBenchmarkModels(entries, statusOverride, opts = {}) {
@@ -285,18 +339,12 @@ export function upsertBenchmarkModels(entries, statusOverride, opts = {}) {
 
 export function classifyTaskType(task) {
   // Classify strictly on task text so repo paths like "acme-web" never bias toward frontend_ui.
-  const text = `${task ?? ""}`.toLowerCase();
+  // Strip spreadsheet error-wrapper function names so SI.ERROR/IFERROR do not trigger debugging_audit.
+  const text = `${task ?? ""}`
+    .toLowerCase()
+    .replace(/\b(?:si\.error|iferror|iserror|isna|si\.nd|onerror)\b/g, " ");
 
   const rules = [
-    {
-      useCase: "backend_coding",
-      patterns: [
-        /\bbackend\b|\bapi\b|\bendpoint\b|\brest\b|\bgraphql\b|\bgrpc\b/,
-        /\bpostgres\w*\b|\bsqlite\b|\bsql\b|\bprisma\b|\bdrizzle\b|\bmongo\w*\b|\bdatabase\b|\bbase de datos\b/,
-        /\bpost\b|\bget\b|\bput\b|\bpatch\b|\bdelete\b|\bserver\b|\bservidor\b|\bnode\b|\bpython\b|\bjava\b|\bgolang\b|\brust\b|\bgradle\b/,
-        /\bdocker\b|\bkubernetes\b|\bvps\b|\bnginx\b|\bssl\b|\bauth\b|\btoken\b|\bjwt\b|\bredis\b|\bmicroservice\w*\b|\bqueue\b/,
-      ],
-    },
     {
       useCase: "debugging_audit",
       patterns: [
@@ -304,6 +352,16 @@ export function classifyTaskType(task) {
         /\bseguridad\b|\bsecurity\b|\bvuln(erabilidad|erability)?\b|\bowasp\b|\bcve\b|\bpentest\b/,
         /\bbug\b|\bregression\b|\bregresi[oó]n\b|\bcrash\b|\bdebug\b|\bfix\b|\bfallo\b|\berror\b|\bdiagnost\w*\b/,
         /\bcode review\b|\breview\b|\brevisar\b|\binspect\b|\btrace\b/,
+      ],
+    },
+    {
+      useCase: "backend_coding",
+      patterns: [
+        /\bbackend\b|\bapi\b|\bendpoint\b|\brest\b|\bgraphql\b|\bgrpc\b/,
+        /\bpostgres\w*\b|\bsqlite\b|\bsql\b|\bprisma\b|\bdrizzle\b|\bmongo\w*\b|\bdatabase\b|\bbase de datos\b/,
+        /\bexcel\b|\bxlsx\b|\bcsv\b|\bpivot\w*\b|\bspreadsheet\b|\bdataset\b|\bdata analysis\b|\ban[aá]lisis de datos\b|\bpandas\b|\bdataframe\b|\bpower ?bi\b/,
+        /\bpost\b|\bget\b|\bput\b|\bpatch\b|\bdelete\b|\bserver\b|\bservidor\b|\bnode\b|\bpython\b|\bjava\b|\bgolang\b|\brust\b|\bgradle\b/,
+        /\bdocker\b|\bkubernetes\b|\bvps\b|\bnginx\b|\bssl\b|\bauth\b|\btoken\b|\bjwt\b|\bredis\b|\bmicroservice\w*\b|\bqueue\b/,
       ],
     },
     {
@@ -636,7 +694,7 @@ export function inferProvisionalProfile(slug, benchmarks) {
   };
 }
 
-export function computeQuotaAdjustment(pool, avgWeeklyUsed) {
+export function computeQuotaAdjustment(pool, avgWeeklyUsed, poolRule = {}) {
   if (!pool || !pool.available || pool.fiveHourUsed >= 95 || pool.weeklyUsed >= 98) {
     return { adjustment: -60, detail: "hard-wall" };
   }
@@ -649,7 +707,17 @@ export function computeQuotaAdjustment(pool, avgWeeklyUsed) {
   else if (pool.fiveHourUsed >= 70) fiveHourPenalty = -5;
 
   const imbalance = pool.weeklyUsed - avgWeeklyUsed;
-  const equalizerDelta = clamp(-imbalance * 0.3, -10, 12);
+  let equalizerDelta = clamp(-imbalance * 0.3, -10, 12);
+  let capNote = null;
+  if (
+    equalizerDelta > 0 &&
+    typeof poolRule?.capacityWeight === "number" &&
+    Number.isFinite(poolRule.capacityWeight)
+  ) {
+    const weight = clamp(poolRule.capacityWeight, 0.05, 2.0);
+    equalizerDelta *= weight;
+    if (weight !== 1) capNote = `cap=${round2(weight)}`;
+  }
 
   let paceDeltaAdj = 0;
   if (pool.paceDelta !== null) {
@@ -665,6 +733,7 @@ export function computeQuotaAdjustment(pool, avgWeeklyUsed) {
 
   const total = round1(clamp(fiveHourPenalty + equalizerDelta + paceDeltaAdj + expiryHarvest, -18, 14));
   const parts = [`eq=${round1(equalizerDelta)}`];
+  if (capNote) parts.push(capNote);
   if (fiveHourPenalty !== 0) parts.push(`5h=${fiveHourPenalty}`);
   if (paceDeltaAdj !== 0) parts.push(`pace=${round1(paceDeltaAdj)}`);
   if (expiryHarvest !== 0) parts.push(`harvest=+${expiryHarvest}`);
@@ -696,6 +765,7 @@ export function evaluateBestEffortForModel({
   budgetProfile = "pro_balanced",
   preferFast = false,
   forcedEffort = null,
+  poolMaxEffort = null,
 }) {
   const cal = benchmarks.effortCalibration ?? {};
   const burnMults = cal.burnMultipliers ?? { low: 0.45, medium: 1.0, high: 1.8, xhigh: 3.2, max: 5.5 };
@@ -763,6 +833,9 @@ export function evaluateBestEffortForModel({
   if (preferFast || useCase === "fast_iteration") {
     maxEffort = capEffort(maxEffort, isHeavy ? "medium" : "high");
   }
+  if (poolMaxEffort && STANDARD_EFFORTS.includes(poolMaxEffort)) {
+    maxEffort = capEffort(maxEffort, poolMaxEffort);
+  }
 
   let candidateEfforts;
   if (forcedEffort && entry.allowedEfforts.includes(forcedEffort)) {
@@ -805,6 +878,7 @@ export function evaluateBestEffortForModel({
 
 export function rankModelsForUseCase({
   useCase,
+  role = null,
   liveState,
   benchmarks,
   telemetry,
@@ -813,6 +887,7 @@ export function rankModelsForUseCase({
   diversityBonusLabs = [],
   preferFast = false,
   budgetProfile = "pro_balanced",
+  inFlightByPool = {},
 }) {
   const activePools = Object.values(liveState.pools).filter((p) => p.available && p.hasUsageLimits !== false);
   const avgWeeklyUsed =
@@ -822,12 +897,22 @@ export function rankModelsForUseCase({
 
   const floor = benchmarks.roleFloors?.[useCase] ?? 75;
   const ranked = [];
+  const restrictedFallback = [];
 
   for (const entry of liveState.catalog) {
     const known = benchmarks.models?.[entry.model];
     const profile = known ?? inferProvisionalProfile(entry.model, benchmarks);
     const lab = profile.lab ?? inferLabFromSlug(entry.model);
     if (excludeLabs.includes(lab)) continue;
+
+    const poolRule = resolvePoolRule(entry.pool, benchmarks, config);
+    const disallowedByRole = Boolean(
+      role && Array.isArray(poolRule.allowedRoles) && !poolRule.allowedRoles.includes(role),
+    );
+    const disallowedByUseCase = Boolean(
+      Array.isArray(poolRule.allowedUseCases) && !poolRule.allowedUseCases.includes(useCase),
+    );
+    const isRestricted = disallowedByRole || disallowedByUseCase;
 
     const peakScore = typeof profile.scores?.[useCase] === "number" ? profile.scores[useCase] : 75;
     const fastTie = preferFast ? (profile.scores?.fast_iteration ?? 70) * 0.08 : 0;
@@ -848,9 +933,21 @@ export function rankModelsForUseCase({
       budgetProfile,
       preferFast,
       forcedEffort,
+      poolMaxEffort: typeof poolRule.maxEffort === "string" ? poolRule.maxEffort : null,
     });
 
-    const quota = computeQuotaAdjustment(pool, avgWeeklyUsed);
+    const quota = computeQuotaAdjustment(pool, avgWeeklyUsed, poolRule);
+    const activeOnPool = Math.max(0, Number(inFlightByPool?.[entry.pool] ?? 0));
+    let inFlightPenalty = 0;
+    let burstDetail = null;
+    if (typeof poolRule.maxParallel === "number" && activeOnPool >= poolRule.maxParallel) {
+      inFlightPenalty = -45;
+      burstDetail = `burst=capped(${activeOnPool}/${poolRule.maxParallel})`;
+    } else if (activeOnPool > 0) {
+      inFlightPenalty = -Math.min(18, activeOnPool * 6);
+      burstDetail = `burst=${inFlightPenalty}(x${activeOnPool})`;
+    }
+
     const modelKey = `${entry.instanceId}/${entry.model}`;
     const telemetryAdjustment = computeTelemetryAdjustment(telemetry, modelKey, useCase);
     const diversityBonus = diversityBonusLabs.includes(lab) ? 6 : 0;
@@ -859,6 +956,7 @@ export function rankModelsForUseCase({
       effPick.effectiveBenchmarkScore +
         effPick.efficiencyPenalty +
         quota.adjustment +
+        inFlightPenalty +
         telemetryAdjustment +
         diversityBonus,
     );
@@ -868,6 +966,8 @@ export function rankModelsForUseCase({
       `bench=${effPick.effectiveBenchmarkScore}/${benchmarkScore}`,
       `quota=${quota.adjustment >= 0 ? "+" : ""}${quota.adjustment} (${entry.pool}:${pool?.weeklyUsed ?? 100}%w/${pool?.fiveHourUsed ?? 100}%5h, ${quota.detail})`,
     ];
+    if (burstDetail) reasonParts.push(burstDetail);
+    if (isRestricted) reasonParts.push("pool-restricted-fallback");
     if (forcedEffort && effPick.effort === forcedEffort) reasonParts.push("pinned");
     if (telemetryAdjustment !== 0) reasonParts.push(`tel=${telemetryAdjustment >= 0 ? "+" : ""}${telemetryAdjustment}`);
     if (diversityBonus > 0) reasonParts.push(`div=+${diversityBonus}`);
@@ -877,7 +977,7 @@ export function rankModelsForUseCase({
     const baseLabel = profile.label ?? entry.cacheName ?? entry.model;
     const label = entry.instanceId === entry.driver ? baseLabel : `${baseLabel} [${entry.instanceId}]`;
 
-    ranked.push({
+    const candidate = {
       instanceId: entry.instanceId,
       model: entry.model,
       label:
@@ -894,22 +994,27 @@ export function rankModelsForUseCase({
       effectiveBenchmarkScore: effPick.effectiveBenchmarkScore,
       efficiencyPenalty: effPick.efficiencyPenalty,
       quotaAdjustment: quota.adjustment,
+      inFlightPenalty,
       telemetryAdjustment,
       diversityBonus,
       totalScore,
       meetsFloor,
       isNewProvisional: Boolean(profile.isNewProvisional),
       reason: reasonParts.join(" | "),
-    });
+    };
+
+    if (isRestricted) restrictedFallback.push(candidate);
+    else ranked.push(candidate);
   }
 
-  ranked.sort((a, b) => {
+  const finalList = ranked.length > 0 ? ranked : restrictedFallback;
+  finalList.sort((a, b) => {
     if (a.meetsFloor !== b.meetsFloor) return a.meetsFloor ? -1 : 1;
     if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
     return b.effectiveBenchmarkScore - a.effectiveBenchmarkScore;
   });
 
-  return { avgWeeklyUsed, floor, ranked };
+  return { avgWeeklyUsed, floor, ranked: finalList };
 }
 
 export function buildRoutingPlan({
@@ -925,6 +1030,7 @@ export function buildRoutingPlan({
   configOverride = null,
   benchmarksOverride = null,
   telemetryOverride = null,
+  inFlightByPool = {},
   nowMs = Date.now(),
 } = {}) {
   const config = configOverride ?? readUserConfig({ t3Home, configPath });
@@ -956,21 +1062,25 @@ export function buildRoutingPlan({
 
   const plannerRank = rankModelsForUseCase({
     useCase: plannerUseCase,
+    role: "planner",
     liveState,
     benchmarks,
     telemetry,
     config,
     budgetProfile: resolvedProfile,
+    inFlightByPool,
   });
 
   const implRank = rankModelsForUseCase({
     useCase: implUseCase,
+    role: "implementer",
     liveState,
     benchmarks,
     telemetry,
     config,
     preferFast: mode === "quick",
     budgetProfile: resolvedProfile,
+    inFlightByPool,
   });
 
   const topImplLab = implRank.ranked[0]?.lab ?? null;
@@ -979,22 +1089,26 @@ export function buildRoutingPlan({
 
   const auditorRank = rankModelsForUseCase({
     useCase: "debugging_audit",
+    role: "auditor",
     liveState,
     benchmarks,
     telemetry,
     config,
     diversityBonusLabs: otherLabs,
     budgetProfile: resolvedProfile,
+    inFlightByPool,
   });
 
   const quickRank = rankModelsForUseCase({
     useCase: "fast_iteration",
+    role: "quick",
     liveState,
     benchmarks,
     telemetry,
     config,
     preferFast: true,
     budgetProfile: resolvedProfile,
+    inFlightByPool,
   });
 
   const newModelsDetected = Array.from(
