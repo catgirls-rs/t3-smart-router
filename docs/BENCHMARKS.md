@@ -1,0 +1,73 @@
+# Benchmarks & Scoring Methodology
+
+Last updated: `2026-12-31` (`data/model-benchmarks.json`, schema v1).
+
+## Sources
+
+- Artificial Analysis Intelligence Index v5.1
+- FrontierCode 2.0
+- Terminal-Bench 4.1 (`tbench.ai`)
+- Terminal-Bench-Science 0.1
+- AutomationBench 1.5
+- LMArena / WebDev Arena
+- HLE-Diamond
+- Google DeepMind SWE-sweep / FrontierSWE 2
+- Vals AI SWE-bench Multimodal
+- T3 Code `usage-model-rates.json` (reference API pricing per 1M tokens)
+
+## Verified Model Snapshot (Dec 2026)
+
+| Slug | Lab | Cost Index | API Ref (In/Out per 1M) | AA v5.1 | FrontierCode 2.0 | TB 4.1 | WebDev Arena | Notes |
+| --- | --- | ---: | --- | ---: | ---: | --- | ---: | --- |
+| `claude-opus-5-6` | anthropic | `2.0x` | `$4 / $20` | `65` | `57.6%` (`56.0%` med) | `70.3–73.0%` | `1914` | TB-Science `79.3%`, AutomationBench `63.0%`, HealthBench `76.7%` |
+| `claude-fable-5-2` | anthropic | `4.0x` | `$8 / $40` (fast `$16 / $80`) | `62` | `50.2%` | — | — | HLE-Diamond `80.2%`, LMArena Text `1506` |
+| `gpt-6.3-astra` | openai | `4.0x` | `$8 / $40` | `61` | `44.1%` | `67.3–68.2%` | `1933` | TB-Science `78.9–82.9%`, LMArena Text `1552`, SWE-bench MM `43.13%` |
+| `claude-sonnet-5-6` | anthropic | `1.0x` | `$2 / $10` | `59.1` | `52.1%` | `67.9–69.4%` | — | TB-Science `74.9%` |
+| `gemini-4-neon` | google | `1.5x` | `$3 / $15` | `59.1` | `46.2%` | `61.2–65.2%` | — | AutomationBench `71.0%`, SWE-sweep `39.0%` (AGY) / `12.8%` (Mini), HealthBench `75.1%` |
+| `gemini-pro-orchestrator-neon` | google | `1.1x` | `$3 / $15` (ref) | — | — | — | — | Planner (Neon) + fast executor; no raw published score |
+| `claude-opus-5-5` | anthropic | `2.0x` | `$4 / $20` | `55` | — | `65.8%` | `1821` | Previous-gen Opus baseline |
+| `gemini-4-carbon` | google | `2.0x` | `$4 / $20` | — | — | — | — | FrontierSWE 2 `61.2%`, SWE-sweep Mini `9.6%` |
+| `gemini-pro-orchestrator` | google | `1.4x` | `$4 / $20` (ref) | — | — | — | — | Planner (Carbon) + fast executor; no raw published score |
+| `claude-sonnet-5-5` | anthropic | `1.0x` | `$2 / $10` | — | — | `63.9%` | — | Previous-gen Sonnet baseline |
+| `gpt-6.2-sol` | openai | `1.0x` | `$2 / $10` | `54` | — | — | `1756` | Workhorse OpenAI tier |
+| `gemini-helium` | google | `0.75x` | `$1.50 / $7.50` | `55` | `37.0%` | `60.6%` | `1754` | SWE-sweep `18.9%` (AGY) / `9.1%` (Mini); strong effort sensitivity |
+| `gpt-6.1-terra` | openai | `0.5x` | `$1 / $5` | — | — | — | — | Fast OpenAI tier |
+| `claude-haiku-5-5` | anthropic | `0.05x` | `$0.10 / $0.50` | — | — | — | — | Compact coding `66.8` |
+| `gemini-4-hydrogen` | google | `0.75x` | `$1.50 / $7.50` | — | — | — | — | SWE-sweep `13.5%` (AGY) / `5.3%` (Mini) |
+| `gpt-6-luna` | openai | `0.25x` | — | — | — | — | — | Lightweight iteration tier |
+
+Cells marked `—` mean no verified public score was recorded in this snapshot. See `data/model-benchmarks.json` for normalized 0–100 role scores across `backend_coding`, `frontend_ui`, `architecture_reasoning`, `workflows_orchestration`, `debugging_audit`, and `fast_iteration`.
+
+## Effort Calibration & `turnBurn`
+
+Peak benchmark tables usually report `xhigh` or `max` effort, which inflates token/quota consumption (e.g., Opus 5.6 emits ~34.4k output tokens at `medium` vs ~199k at `max`, ~5.8× burn for ~1.6 pts on FrontierCode 2.0).
+
+For every model with a supported effort selector (`thought_level`, `effort`, or `reasoningEffort` filtered to `low..max`):
+
+- `burnMultipliers`: `low = 0.45`, `medium = 1.0`, `high = 1.8`, `xhigh = 3.2`, `max = 5.5`
+- `turnBurn = baseCostIndex × burnMultiplier`
+- `effectiveBenchmarkScore = clamp(baseScore + qualityDelta(model, effort), 0, 100)`
+- `efficiencyPenalty = -log2(1 + turnBurn) × efficiencyWeight × burnSensitivity`
+
+`burnSensitivity` increases automatically as session (`5h`) usage climbs (`0.85` at `<25%`, `1.25` at `<50%`, `2.0` at `<75%`, `3.0` at `>=75%`) and adds `+0.6` when weekly usage `>= 75%` outside an expiry-harvest window.
+
+The router picks the highest `effectiveBenchmarkScore + efficiencyPenalty` among efforts that still clear `roleFloors[useCase]`, unless the user explicitly pins an effort in `smart-router.config.json` (`forcedEfforts`).
+
+## Cross-Pool Co-Draining Formula
+
+For each active pool with usage-limit telemetry:
+
+1. **Hard wall:** if unavailable, `5h >= 95%`, or `weekly >= 98%`, adjustment = `-60`.
+2. **5h protection:** `-5` at `5h >= 70%`, `-12` at `5h >= 85%`.
+3. **Cross-pool equalizer:** `clamp(-(weeklyUsed - avgWeeklyUsed) × 0.3, -10, +12)`.
+4. **Pace delta:** `paceDelta = weeklyUsed - elapsedWeeklyPct`.
+   - Ahead of pace (`> +15%`): `-min(6, (paceDelta - 15) × 0.2)`
+   - Behind pace (`< -15%`): `+min(5, (-paceDelta - 15) × 0.15)`
+5. **Expiry harvest:** when `0 < hoursToWeeklyReset <= 28`, `weeklyUsed < 92%`, and `5h < 82%`, add `+4` and soften negative pace penalties by `× 0.3` to avoid wasting expiring weekly quota.
+
+Total adjustment is clamped to `[-18, +14]` (except hard walls at `-60`).
+
+## Telemetry & Diversity
+
+- **Bayesian telemetry:** adjusts by `clamp((0.65 × (successRate - 0.85) + 0.35 × (auditCleanRate - 0.75)) × 18, -8, +5)` using a prior weight of `3` runs.
+- **Cross-family auditor diversity:** awards `+6` to labs different from the implementer's lab so audits avoid correlated blind spots.

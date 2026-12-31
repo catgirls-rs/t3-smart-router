@@ -1,0 +1,1075 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+export const DEFAULT_BENCHMARKS_PATH = path.resolve(MODULE_DIR, "..", "data", "model-benchmarks.json");
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+export const USE_CASES = [
+  "backend_coding",
+  "frontend_ui",
+  "architecture_reasoning",
+  "workflows_orchestration",
+  "debugging_audit",
+  "fast_iteration",
+];
+
+export const BUDGET_PROFILES = [
+  "pro_balanced",
+  "pro_saver",
+  "max_plan",
+  "max_quality",
+  "api_budget",
+];
+
+const STANDARD_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const EFFORT_OPTION_IDS = ["thought_level", "effort", "reasoningEffort"];
+
+const SESSION_WINDOW_IDS = new Set(["five_hour", "primary", "session"]);
+const WEEKLY_WINDOW_IDS = new Set([
+  "seven_day",
+  "secondary",
+  "weekly",
+  "monthly",
+  "totalPercentUsed",
+  "apiPercentUsed",
+]);
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function round1(value) {
+  return Math.round(value * 10) / 10;
+}
+
+function round2(value) {
+  return Math.round(value * 100) / 100;
+}
+
+function effortIndex(eff) {
+  const idx = STANDARD_EFFORTS.indexOf(eff);
+  return idx === -1 ? 1 : idx;
+}
+
+function capEffort(currentMax, cap) {
+  return effortIndex(cap) < effortIndex(currentMax) ? cap : currentMax;
+}
+
+function stepDownEffort(eff, steps = 1) {
+  return STANDARD_EFFORTS[Math.max(0, effortIndex(eff) - steps)];
+}
+
+function isExpiryHarvestWindow(pool) {
+  return Boolean(
+    pool &&
+      pool.available &&
+      pool.hoursToWeeklyReset !== null &&
+      pool.hoursToWeeklyReset > 0 &&
+      pool.hoursToWeeklyReset <= 28 &&
+      pool.weeklyUsed < 92 &&
+      pool.fiveHourUsed < 82,
+  );
+}
+
+function safeReadJson(filePath, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return fallback;
+  }
+}
+
+function safeWriteJson(filePath, payload) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + "\n", "utf8");
+  fs.renameSync(tmpPath, filePath);
+}
+
+export function resolveT3Home(t3Home) {
+  return t3Home || process.env.T3CODE_HOME || path.join(os.homedir(), ".t3");
+}
+
+export function resolveConfigPath({ t3Home, configPath } = {}) {
+  return configPath || path.join(resolveT3Home(t3Home), "smart-router.config.json");
+}
+
+export function resolveTelemetryPath({ t3Home, telemetryPath } = {}) {
+  return telemetryPath || path.join(resolveT3Home(t3Home), "smart-router-telemetry.json");
+}
+
+export function readUserConfig({ t3Home, configPath } = {}) {
+  const raw = safeReadJson(resolveConfigPath({ t3Home, configPath }), {});
+  if (!raw || typeof raw !== "object") return {};
+  return {
+    budgetProfile: typeof raw.budgetProfile === "string" ? raw.budgetProfile : undefined,
+    locale: raw.locale === "es" ? "es" : raw.locale === "en" ? "en" : undefined,
+    forcedEfforts:
+      raw.forcedEfforts && typeof raw.forcedEfforts === "object" && !Array.isArray(raw.forcedEfforts)
+        ? raw.forcedEfforts
+        : {},
+    disabledModels: Array.isArray(raw.disabledModels)
+      ? raw.disabledModels.filter((x) => typeof x === "string")
+      : [],
+    disabledInstances: Array.isArray(raw.disabledInstances)
+      ? raw.disabledInstances.filter((x) => typeof x === "string")
+      : [],
+    roleFloors:
+      raw.roleFloors && typeof raw.roleFloors === "object" && !Array.isArray(raw.roleFloors)
+        ? raw.roleFloors
+        : {},
+    staleAfterDays:
+      typeof raw.staleAfterDays === "number" && Number.isFinite(raw.staleAfterDays) && raw.staleAfterDays > 0
+        ? raw.staleAfterDays
+        : undefined,
+    benchmarksPath: typeof raw.benchmarksPath === "string" && raw.benchmarksPath.trim()
+      ? raw.benchmarksPath.trim()
+      : undefined,
+  };
+}
+
+export function readBenchmarks(opts = {}) {
+  const config = opts.configOverride ?? readUserConfig(opts);
+  const filePath = opts.benchmarksPath || config.benchmarksPath || DEFAULT_BENCHMARKS_PATH;
+  const loaded = safeReadJson(filePath, {
+    schemaVersion: 1,
+    updatedAt: new Date(0).toISOString(),
+    roleFloors: {
+      backend_coding: 78,
+      frontend_ui: 78,
+      architecture_reasoning: 80,
+      workflows_orchestration: 74,
+      debugging_audit: 80,
+      fast_iteration: 70,
+    },
+    adoptionPolicy: {
+      promoteMinGain: 2.5,
+      parityMinDelta: -1.0,
+      parityCostReductionPct: 30,
+      canaryBonus: 2.0,
+      canaryMinRuns: 5,
+      staleAfterDays: 7,
+    },
+    budgetProfiles: {
+      pro_balanced: {
+        efficiencyWeight: 3.4,
+        maxEffortHeavy: "high",
+        maxEffortMid: "high",
+        maxEffortWorkhorse: "xhigh",
+        sessionDowngradeThreshold: 50,
+        sessionEmergencyThreshold: 75,
+      },
+    },
+    models: {},
+  });
+
+  if (config.roleFloors && Object.keys(config.roleFloors).length > 0) {
+    loaded.roleFloors = { ...(loaded.roleFloors ?? {}), ...config.roleFloors };
+  }
+  if (typeof config.staleAfterDays === "number") {
+    loaded.adoptionPolicy = {
+      ...(loaded.adoptionPolicy ?? {}),
+      staleAfterDays: config.staleAfterDays,
+    };
+  }
+  return loaded;
+}
+
+export function readTelemetry(opts = {}) {
+  if (opts.telemetryOverride) return opts.telemetryOverride;
+  return safeReadJson(resolveTelemetryPath(opts), {
+    schemaVersion: 1,
+    updatedAt: new Date(0).toISOString(),
+    stats: {},
+    recent: [],
+  });
+}
+
+export function recordTelemetry(entry, opts = {}) {
+  const nowIso = new Date().toISOString();
+  const telemetryPath = resolveTelemetryPath(opts);
+  const data = readTelemetry({ ...opts, telemetryPath, telemetryOverride: undefined });
+  if (!data.stats || typeof data.stats !== "object") data.stats = {};
+  if (!Array.isArray(data.recent)) data.recent = [];
+
+  const modelKey = `${entry.instanceId}/${entry.model}`;
+  const useCase = USE_CASES.includes(entry.useCase) ? entry.useCase : "backend_coding";
+  if (!data.stats[modelKey]) data.stats[modelKey] = {};
+  if (!data.stats[modelKey][useCase]) {
+    data.stats[modelKey][useCase] = {
+      runs: 0,
+      successes: 0,
+      audits: 0,
+      cleanAudits: 0,
+      lastRunAt: null,
+    };
+  }
+
+  const bucket = data.stats[modelKey][useCase];
+  bucket.runs += 1;
+  if (entry.success !== false) bucket.successes += 1;
+  if (typeof entry.auditClean === "boolean") {
+    bucket.audits += 1;
+    if (entry.auditClean) bucket.cleanAudits += 1;
+  }
+  bucket.lastRunAt = nowIso;
+
+  data.recent.unshift({
+    at: nowIso,
+    modelKey,
+    useCase,
+    role: entry.role ?? "unknown",
+    success: entry.success !== false,
+    auditClean: typeof entry.auditClean === "boolean" ? entry.auditClean : null,
+    reason: entry.reason ?? null,
+  });
+  data.recent = data.recent.slice(0, 120);
+  data.updatedAt = nowIso;
+  safeWriteJson(telemetryPath, data);
+  return { recorded: true, modelKey, useCase, bucket, telemetryPath };
+}
+
+export function upsertBenchmarkModels(entries, statusOverride, opts = {}) {
+  const config = opts.configOverride ?? readUserConfig(opts);
+  const filePath = opts.benchmarksPath || config.benchmarksPath || DEFAULT_BENCHMARKS_PATH;
+  const data = readBenchmarks({ ...opts, benchmarksPath: filePath, configOverride: config });
+  if (!data.models || typeof data.models !== "object") data.models = {};
+  const nowIso = new Date().toISOString();
+  const updated = [];
+
+  for (const item of entries) {
+    if (!item || typeof item.slug !== "string" || !item.slug.trim()) continue;
+    const slug = item.slug.trim();
+    const prev = data.models[slug] ?? {};
+    const status = statusOverride ?? item.status ?? prev.status ?? "canary";
+    const scores = { ...(prev.scores ?? {}) };
+    if (item.scores && typeof item.scores === "object") {
+      for (const uc of USE_CASES) {
+        const val = item.scores[uc];
+        if (typeof val === "number" && Number.isFinite(val)) {
+          scores[uc] = clamp(Math.round(val), 0, 100);
+        }
+      }
+    }
+    const next = {
+      label: item.label ?? prev.label ?? slug,
+      lab: item.lab ?? prev.lab ?? inferLabFromSlug(slug),
+      tier: item.tier ?? prev.tier ?? "workhorse",
+      baseCostIndex:
+        typeof item.baseCostIndex === "number" && Number.isFinite(item.baseCostIndex)
+          ? item.baseCostIndex
+          : (prev.baseCostIndex ?? 1.5),
+      status,
+      releasedAt: item.releasedAt ?? prev.releasedAt ?? nowIso.slice(0, 10),
+      apiRefPer1M: item.apiRefPer1M ?? prev.apiRefPer1M ?? null,
+      raw: { ...(prev.raw ?? {}), ...(item.raw ?? {}) },
+      scores,
+    };
+    if (prev.forcedEffort && !item.forcedEffort) next.forcedEffort = prev.forcedEffort;
+    else if (item.forcedEffort) next.forcedEffort = item.forcedEffort;
+    if (item.notes ?? prev.notes) next.notes = item.notes ?? prev.notes;
+    data.models[slug] = next;
+    updated.push({ slug, status });
+  }
+
+  data.updatedAt = nowIso;
+  safeWriteJson(filePath, data);
+  return { updatedAt: nowIso, updated, benchmarksPath: filePath };
+}
+
+export function classifyTaskType(task) {
+  // Classify strictly on task text so repo paths like "acme-web" never bias toward frontend_ui.
+  const text = `${task ?? ""}`.toLowerCase();
+
+  const rules = [
+    {
+      useCase: "backend_coding",
+      patterns: [
+        /\bbackend\b|\bapi\b|\bendpoint\b|\brest\b|\bgraphql\b|\bgrpc\b/,
+        /\bpostgres\w*\b|\bsqlite\b|\bsql\b|\bprisma\b|\bdrizzle\b|\bmongo\w*\b|\bdatabase\b|\bbase de datos\b/,
+        /\bpost\b|\bget\b|\bput\b|\bpatch\b|\bdelete\b|\bserver\b|\bservidor\b|\bnode\b|\bpython\b|\bjava\b|\bgolang\b|\brust\b|\bgradle\b/,
+        /\bdocker\b|\bkubernetes\b|\bvps\b|\bnginx\b|\bssl\b|\bauth\b|\btoken\b|\bjwt\b|\bredis\b|\bmicroservice\w*\b|\bqueue\b/,
+      ],
+    },
+    {
+      useCase: "debugging_audit",
+      patterns: [
+        /\baudit(or[ií]a|ar)?\b/,
+        /\bseguridad\b|\bsecurity\b|\bvuln(erabilidad|erability)?\b|\bowasp\b|\bcve\b|\bpentest\b/,
+        /\bbug\b|\bregression\b|\bregresi[oó]n\b|\bcrash\b|\bdebug\b|\bfix\b|\bfallo\b|\berror\b|\bdiagnost\w*\b/,
+        /\bcode review\b|\breview\b|\brevisar\b|\binspect\b|\btrace\b/,
+      ],
+    },
+    {
+      useCase: "frontend_ui",
+      patterns: [
+        /\bfrontend\b|\bui\b|\bux\b|\bcss\b|\btailwind\b|\breact\b|\bvue\b|\bsvelte\b|\bnext\.?js\b|\bastro\b/,
+        /\blanding\b|\bweb\b|\bdesign\b|\bdise[nñ]o\b|\bresponsive\b|\bmodal\b|\bdashboard\b|\bcatalogo\b|\bcatálogo\b/,
+        /\bcanvas\b|\bsvg\b|\bgsap\b|\bthree\.?js\b|\b3d\b|\banimation\b|\banimaci[oó]n\b|\bhtml\b/,
+        /\bpdf\b|\bscreenshot\b|\bcaptura\b|\bcomponente?\b|\bp[aá]gina\b|\bpage\b|\blayout\b|\btheme\b|\bchart\b/,
+      ],
+    },
+    {
+      useCase: "workflows_orchestration",
+      patterns: [
+        /\bworkflow\b|\borchestr\w*\b|\borquest\w*\b|\bpipeline\b|\bautomat\w*\b|\bcrm\b|\bci\/cd\b/,
+        /\bwhatsapp\b|\bslack\b|\bwebhook\b|\bagent\b|\bagente\b|\bmulti[- ]?agent\b|\bsubagent\b/,
+        /\bcron\b|\bschedule\b|\bhand[- ]?off\b|\brouter\b|\bquota\b|\bcuota\b|\bbot\b/,
+      ],
+    },
+    {
+      useCase: "architecture_reasoning",
+      patterns: [
+        /\barquitectura\b|\barchitecture\b|\brfc\b|\btechnical design\b|\bdise[nñ]o t[eé]cnico\b|\bplan\b/,
+        /\bmigration\b|\bmigraci[oó]n\b|\bstrateg\w*\b|\bestrategia\b|\bschema\b|\besquema\b|\bdata model\b|\bmodelo de datos\b/,
+        /\bcomparison\b|\bcomparativa\b|\bevaluation\b|\bevaluaci[oó]n\b|\btrade[- ]?off\b|\bdecision(es)?\b|\broadmap\b/,
+      ],
+    },
+    {
+      useCase: "fast_iteration",
+      patterns: [
+        /\br[aá]pido\b|\bquick\b|\btiny\b|\btypo\b|\brename\b|\brenombra\w*\b|\bminor\b|\bajuste menor\b/,
+        /\bcopia\b|\btextos?\b|\bcopy\b|\breadme\b|\bchangelog\b|\bformat\w*\b|\blint\b/,
+        /\bsmall\b|\bpeque[nñ]o\b|\btrivial\b|\bone[- ]?liner\b|\bcleanup\b|\bdocstring\b/,
+      ],
+    },
+  ];
+
+  let best = { useCase: "backend_coding", hits: 0 };
+  for (const rule of rules) {
+    let hits = 0;
+    for (const pat of rule.patterns) {
+      if (pat.test(text)) hits += 1;
+    }
+    if (hits > best.hits) {
+      best = { useCase: rule.useCase, hits };
+    }
+  }
+  return best.useCase;
+}
+
+export function inferLabFromSlug(slug) {
+  const s = slug.toLowerCase();
+  if (s.includes("claude") || s.includes("opus") || s.includes("sonnet") || s.includes("haiku") || s.includes("fable")) {
+    return "anthropic";
+  }
+  if (
+    s.includes("gpt") ||
+    s.includes("astra") ||
+    s.includes("sol") ||
+    s.includes("terra") ||
+    s.includes("luna") ||
+    /^o[1-9](-|$)/.test(s)
+  ) {
+    return "openai";
+  }
+  if (s.includes("gemini") || s.includes("neon") || s.includes("carbon") || s.includes("helium") || s.includes("hydrogen")) {
+    return "google";
+  }
+  if (s.includes("deepseek")) return "deepseek";
+  if (s.includes("qwen")) return "qwen";
+  if (s.includes("grok")) return "xai";
+  return "other";
+}
+
+function poolForModel(driver, instanceId, slug) {
+  if (driver === "antigravity") {
+    return slug.toLowerCase().startsWith("gemini") ? `${instanceId}:gemini` : `${instanceId}:3p`;
+  }
+  return instanceId;
+}
+
+function isSessionWindow(w) {
+  if (!w || typeof w !== "object") return false;
+  if (w.kind === "session") return true;
+  if (typeof w.windowDurationMins === "number" && w.windowDurationMins > 0 && w.windowDurationMins <= 600) {
+    return true;
+  }
+  const id = typeof w.id === "string" ? w.id : "";
+  return SESSION_WINDOW_IDS.has(id) || id.endsWith("-5h");
+}
+
+function isWeeklyWindow(w) {
+  if (!w || typeof w !== "object") return false;
+  if (w.kind === "weekly" || w.kind === "monthly") return true;
+  if (typeof w.windowDurationMins === "number" && w.windowDurationMins > 600) return true;
+  const id = typeof w.id === "string" ? w.id : "";
+  return WEEKLY_WINDOW_IDS.has(id) || id.endsWith("-weekly");
+}
+
+function extractNormalizedWindows(usageLimits) {
+  const list = Array.isArray(usageLimits?.windows) ? usageLimits.windows.filter(Boolean) : [];
+  if (list.length > 0) return list;
+
+  // Fallback for providers reporting flat percentage fields instead of windows[]
+  const synthetic = [];
+  if (typeof usageLimits?.totalPercentUsed === "number" && Number.isFinite(usageLimits.totalPercentUsed)) {
+    synthetic.push({
+      id: "totalPercentUsed",
+      kind: "weekly",
+      usedPercent: usageLimits.totalPercentUsed,
+      resetsAt: usageLimits.resetsAt ?? null,
+    });
+  } else if (typeof usageLimits?.apiPercentUsed === "number" && Number.isFinite(usageLimits.apiPercentUsed)) {
+    synthetic.push({
+      id: "apiPercentUsed",
+      kind: "weekly",
+      usedPercent: usageLimits.apiPercentUsed,
+      resetsAt: usageLimits.resetsAt ?? null,
+    });
+  }
+  return synthetic;
+}
+
+function analyzeWindow(matches, durationFallbackMs, nowMs) {
+  if (matches.length === 0) {
+    return { present: false, used: 0, resetsAt: null, elapsedPct: null, hoursToReset: null };
+  }
+  let maxUsed = 0;
+  let primaryWin = matches[0];
+  for (const w of matches) {
+    let used =
+      typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent)
+        ? clamp(w.usedPercent, 0, 100)
+        : 0;
+    if (typeof w.resetsAt === "string") {
+      const resetMs = Date.parse(w.resetsAt);
+      if (Number.isFinite(resetMs) && resetMs <= nowMs) {
+        used = 0;
+      }
+    }
+    if (used >= maxUsed) {
+      maxUsed = used;
+      primaryWin = w;
+    }
+  }
+
+  let resetsAt = typeof primaryWin.resetsAt === "string" ? primaryWin.resetsAt : null;
+  let elapsedPct = null;
+  let hoursToReset = null;
+  if (resetsAt) {
+    const resetMs = Date.parse(resetsAt);
+    if (Number.isFinite(resetMs) && resetMs > nowMs) {
+      const windowMs =
+        typeof primaryWin.windowDurationMins === "number" && primaryWin.windowDurationMins > 0
+          ? primaryWin.windowDurationMins * 60 * 1000
+          : durationFallbackMs;
+      const startMs = resetMs - windowMs;
+      elapsedPct = round1(clamp(((nowMs - startMs) / windowMs) * 100, 0, 100));
+      hoursToReset = round1((resetMs - nowMs) / HOUR_MS);
+    } else if (Number.isFinite(resetMs) && resetMs <= nowMs) {
+      resetsAt = null;
+      maxUsed = 0;
+      elapsedPct = 0;
+      hoursToReset = null;
+    }
+  }
+
+  return {
+    present: true,
+    used: round1(maxUsed),
+    resetsAt,
+    elapsedPct,
+    hoursToReset,
+  };
+}
+
+function summarizePool(sessionWindows, weeklyWindows, nowMs) {
+  const five = analyzeWindow(sessionWindows, 5 * HOUR_MS, nowMs);
+  const week = analyzeWindow(weeklyWindows, WEEK_MS, nowMs);
+  const hasUsageLimits = five.present || week.present;
+  const paceDelta = week.elapsedPct === null ? null : round1(week.used - week.elapsedPct);
+  return {
+    available: true,
+    hasUsageLimits,
+    fiveHourUsed: five.used,
+    weeklyUsed: week.used,
+    usedPercent: round1(Math.max(five.used, week.used)),
+    fiveHourResetsAt: five.resetsAt,
+    weeklyResetsAt: week.resetsAt,
+    elapsedWeeklyPct: week.elapsedPct,
+    hoursToWeeklyReset: week.hoursToReset,
+    paceDelta,
+  };
+}
+
+export function readLiveProviderState(arg = {}) {
+  const opts = typeof arg === "number" ? { nowMs: arg } : (arg ?? {});
+  const nowMs = typeof opts.nowMs === "number" ? opts.nowMs : Date.now();
+  const t3Home = resolveT3Home(opts.t3Home);
+  const cachesDir = opts.cachesDir || path.join(t3Home, "caches");
+  const config = opts.configOverride ?? readUserConfig({ t3Home, configPath: opts.configPath });
+  const disabledInstances = new Set(config.disabledInstances ?? []);
+  const disabledModels = new Set(config.disabledModels ?? []);
+
+  const pools = {};
+  const catalog = [];
+
+  let files = [];
+  try {
+    files = fs.readdirSync(cachesDir).filter((f) => f.endsWith(".json")).sort();
+  } catch {
+    return { checkedAt: new Date(nowMs).toISOString(), pools, catalog };
+  }
+
+  for (const file of files) {
+    const parsed = safeReadJson(path.join(cachesDir, file), null);
+    if (!parsed || typeof parsed !== "object") continue;
+    if (typeof parsed.driver !== "string" || typeof parsed.instanceId !== "string") continue;
+    if (parsed.installed === false) continue;
+    if (parsed.status && parsed.status !== "ready") continue;
+
+    const { driver, instanceId } = parsed;
+    if (disabledInstances.has(instanceId)) continue;
+
+    const windows = extractNormalizedWindows(parsed.usageLimits);
+    if (driver === "antigravity") {
+      const geminiWins = windows.filter((w) => String(w.id ?? "").toLowerCase().includes("gemini"));
+      const thirdPartyWins = windows.filter((w) => String(w.id ?? "").toLowerCase().includes("3p"));
+      pools[`${instanceId}:gemini`] = summarizePool(
+        geminiWins.filter(isSessionWindow),
+        geminiWins.filter(isWeeklyWindow),
+        nowMs,
+      );
+      pools[`${instanceId}:3p`] = summarizePool(
+        thirdPartyWins.filter(isSessionWindow),
+        thirdPartyWins.filter(isWeeklyWindow),
+        nowMs,
+      );
+    } else {
+      pools[instanceId] = summarizePool(
+        windows.filter(isSessionWindow),
+        windows.filter(isWeeklyWindow),
+        nowMs,
+      );
+    }
+
+    if (Array.isArray(parsed.models)) {
+      for (const m of parsed.models) {
+        if (!m || typeof m.slug !== "string" || m.isLegacy === true) continue;
+        if (disabledModels.has(m.slug) || disabledModels.has(`${instanceId}/${m.slug}`)) continue;
+
+        const descriptors = Array.isArray(m.capabilities?.optionDescriptors)
+          ? m.capabilities.optionDescriptors
+          : [];
+        const effortDesc = descriptors.find(
+          (d) => d && d.type === "select" && EFFORT_OPTION_IDS.includes(d.id),
+        );
+        const rawOpts = Array.isArray(effortDesc?.options)
+          ? effortDesc.options.map((o) => o?.id).filter((id) => typeof id === "string")
+          : [];
+        const allowedEfforts = rawOpts.filter((id) => STANDARD_EFFORTS.includes(id));
+
+        catalog.push({
+          driver,
+          instanceId,
+          model: m.slug,
+          cacheName: m.name ?? m.slug,
+          pool: poolForModel(driver, instanceId, m.slug),
+          effortOptionId: effortDesc ? effortDesc.id : null,
+          allowedEfforts,
+        });
+      }
+    }
+  }
+
+  return { checkedAt: new Date(nowMs).toISOString(), pools, catalog };
+}
+
+export function inferProvisionalProfile(slug, benchmarks) {
+  const s = slug.toLowerCase();
+  const models = benchmarks.models ?? {};
+  const canaryBonus = benchmarks.adoptionPolicy?.canaryBonus ?? 2.0;
+
+  let templateSlug = null;
+  if (s.includes("claude-opus") && models["claude-opus-5-6"]) templateSlug = "claude-opus-5-6";
+  else if (s.includes("claude-sonnet") && models["claude-sonnet-5-6"]) templateSlug = "claude-sonnet-5-6";
+  else if (s.includes("claude-fable") && models["claude-fable-5-2"]) templateSlug = "claude-fable-5-2";
+  else if (s.includes("claude-haiku") && models["claude-haiku-5-5"]) templateSlug = "claude-haiku-5-5";
+  else if (s.includes("astra") && models["gpt-6.3-astra"]) templateSlug = "gpt-6.3-astra";
+  else if (s.includes("sol") && models["gpt-6.2-sol"]) templateSlug = "gpt-6.2-sol";
+  else if (s.includes("terra") && models["gpt-6.1-terra"]) templateSlug = "gpt-6.1-terra";
+  else if (s.includes("luna") && models["gpt-6-luna"]) templateSlug = "gpt-6-luna";
+  else if (s.includes("neon") && models["gemini-4-neon"]) templateSlug = "gemini-4-neon";
+  else if ((s.includes("carbon") || s === "gemini-pro-orchestrator") && models["gemini-4-carbon"]) templateSlug = "gemini-4-carbon";
+  else if (s.includes("hydrogen") && models["gemini-4-hydrogen"]) templateSlug = "gemini-4-hydrogen";
+  else if (s.startsWith("gemini") && models["gemini-helium"]) templateSlug = "gemini-helium";
+
+  const lab = templateSlug ? models[templateSlug].lab : inferLabFromSlug(slug);
+  const labDefaults = {
+    deepseek: { backend_coding: 83, frontend_ui: 74, architecture_reasoning: 84, workflows_orchestration: 76, debugging_audit: 82, fast_iteration: 82 },
+    qwen: { backend_coding: 81, frontend_ui: 78, architecture_reasoning: 79, workflows_orchestration: 76, debugging_audit: 79, fast_iteration: 85 },
+    xai: { backend_coding: 80, frontend_ui: 78, architecture_reasoning: 82, workflows_orchestration: 76, debugging_audit: 81, fast_iteration: 80 },
+  };
+
+  const baseScores = templateSlug
+    ? models[templateSlug].scores
+    : (labDefaults[lab] ?? {
+        backend_coding: 78,
+        frontend_ui: 78,
+        architecture_reasoning: 78,
+        workflows_orchestration: 76,
+        debugging_audit: 78,
+        fast_iteration: 78,
+      });
+
+  const scores = {};
+  for (const uc of USE_CASES) {
+    scores[uc] = round1(clamp((baseScores[uc] ?? 75) + (templateSlug ? canaryBonus : 0), 0, 100));
+  }
+
+  return {
+    label: `${slug} (canary)`,
+    lab,
+    tier: templateSlug ? models[templateSlug].tier : "workhorse",
+    baseCostIndex: templateSlug ? (models[templateSlug].baseCostIndex ?? 1.5) : 1.0,
+    status: "canary",
+    templateUsed: templateSlug,
+    isNewProvisional: true,
+    scores,
+  };
+}
+
+export function computeQuotaAdjustment(pool, avgWeeklyUsed) {
+  if (!pool || !pool.available || pool.fiveHourUsed >= 95 || pool.weeklyUsed >= 98) {
+    return { adjustment: -60, detail: "hard-wall" };
+  }
+  if (pool.hasUsageLimits === false) {
+    return { adjustment: 0, detail: "no-limit-data" };
+  }
+
+  let fiveHourPenalty = 0;
+  if (pool.fiveHourUsed >= 85) fiveHourPenalty = -12;
+  else if (pool.fiveHourUsed >= 70) fiveHourPenalty = -5;
+
+  const imbalance = pool.weeklyUsed - avgWeeklyUsed;
+  const equalizerDelta = clamp(-imbalance * 0.3, -10, 12);
+
+  let paceDeltaAdj = 0;
+  if (pool.paceDelta !== null) {
+    if (pool.paceDelta > 15) paceDeltaAdj = -Math.min(6, (pool.paceDelta - 15) * 0.2);
+    else if (pool.paceDelta < -15) paceDeltaAdj = Math.min(5, (-pool.paceDelta - 15) * 0.15);
+  }
+
+  let expiryHarvest = 0;
+  if (isExpiryHarvestWindow(pool)) {
+    expiryHarvest = 4;
+    if (paceDeltaAdj < 0) paceDeltaAdj = paceDeltaAdj * 0.3;
+  }
+
+  const total = round1(clamp(fiveHourPenalty + equalizerDelta + paceDeltaAdj + expiryHarvest, -18, 14));
+  const parts = [`eq=${round1(equalizerDelta)}`];
+  if (fiveHourPenalty !== 0) parts.push(`5h=${fiveHourPenalty}`);
+  if (paceDeltaAdj !== 0) parts.push(`pace=${round1(paceDeltaAdj)}`);
+  if (expiryHarvest !== 0) parts.push(`harvest=+${expiryHarvest}`);
+  return { adjustment: total, detail: parts.join(",") };
+}
+
+export function computeTelemetryAdjustment(telemetry, modelKey, useCase) {
+  const bucket = telemetry?.stats?.[modelKey]?.[useCase];
+  if (!bucket || bucket.runs === 0) return 0;
+  const prior = 3;
+  const successRate = (bucket.successes + prior * 0.85) / (bucket.runs + prior);
+  const auditCleanRate =
+    bucket.audits > 0
+      ? (bucket.cleanAudits + prior * 0.75) / (bucket.audits + prior)
+      : 0.75;
+  const combined = 0.65 * (successRate - 0.85) + 0.35 * (auditCleanRate - 0.75);
+  return round1(clamp(combined * 18, -8, 5));
+}
+
+export function evaluateBestEffortForModel({
+  entry,
+  modelSlug,
+  baseScore,
+  baseCostIndex,
+  useCase,
+  floor,
+  pool,
+  benchmarks,
+  budgetProfile = "pro_balanced",
+  preferFast = false,
+  forcedEffort = null,
+}) {
+  const cal = benchmarks.effortCalibration ?? {};
+  const burnMults = cal.burnMultipliers ?? { low: 0.45, medium: 1.0, high: 1.8, xhigh: 3.2, max: 5.5 };
+  const defaultDeltas = cal.defaultQualityDeltas ?? { low: -10, medium: -4, high: -1, xhigh: 0, max: 1 };
+  const modelDeltas = cal.modelOverrides?.[modelSlug] ?? {};
+
+  const profiles = benchmarks.budgetProfiles ?? {};
+  const profileCfg = profiles[budgetProfile] ?? profiles.pro_balanced ?? {
+    efficiencyWeight: 3.4,
+    maxEffortHeavy: "high",
+    maxEffortMid: "high",
+    maxEffortWorkhorse: "xhigh",
+    sessionDowngradeThreshold: 50,
+    sessionEmergencyThreshold: 75,
+  };
+
+  const fiveHour = pool?.fiveHourUsed ?? 0;
+  const weekly = pool?.weeklyUsed ?? 0;
+  const harvest = isExpiryHarvestWindow(pool);
+
+  let burnSensitivity = fiveHour < 25 ? 0.85 : fiveHour < 50 ? 1.25 : fiveHour < 75 ? 2.0 : 3.0;
+  if (weekly >= 75 && !harvest) burnSensitivity += 0.6;
+  else if (weekly < 20) burnSensitivity = Math.max(0.75, burnSensitivity * 0.85);
+  burnSensitivity = round2(burnSensitivity);
+
+  const hasSelector = Boolean(
+    entry.effortOptionId && Array.isArray(entry.allowedEfforts) && entry.allowedEfforts.length > 0,
+  );
+  if (!hasSelector) {
+    const turnBurn = round2(baseCostIndex * 1.0);
+    const efficiencyPenalty = round1(-Math.log2(1 + turnBurn) * profileCfg.efficiencyWeight * burnSensitivity);
+    return {
+      effort: "auto",
+      options: [],
+      turnBurn,
+      effectiveBenchmarkScore: round1(clamp(baseScore, 0, 100)),
+      efficiencyPenalty,
+      burnSensitivity,
+    };
+  }
+
+  const isHeavy = baseCostIndex >= 2.0;
+  const isWorkhorse = baseCostIndex <= 1.0;
+
+  let maxEffort = isHeavy
+    ? profileCfg.maxEffortHeavy
+    : isWorkhorse
+      ? profileCfg.maxEffortWorkhorse
+      : (profileCfg.maxEffortMid ?? "high");
+
+  if (budgetProfile === "max_plan" && isHeavy && fiveHour >= 50) {
+    maxEffort = capEffort(maxEffort, "high");
+  }
+  if (budgetProfile === "max_quality" && isHeavy && (fiveHour >= 35 || weekly >= 70)) {
+    maxEffort = capEffort(maxEffort, "high");
+  }
+  if (fiveHour >= profileCfg.sessionEmergencyThreshold) {
+    maxEffort = capEffort(maxEffort, isHeavy ? "low" : "medium");
+  } else if (fiveHour >= profileCfg.sessionDowngradeThreshold) {
+    maxEffort = capEffort(maxEffort, isHeavy ? "medium" : "high");
+  }
+  if (weekly >= 75 && !harvest && isHeavy) {
+    maxEffort = stepDownEffort(maxEffort, 1);
+  }
+  if (preferFast || useCase === "fast_iteration") {
+    maxEffort = capEffort(maxEffort, isHeavy ? "medium" : "high");
+  }
+
+  let candidateEfforts;
+  if (forcedEffort && entry.allowedEfforts.includes(forcedEffort)) {
+    candidateEfforts = [forcedEffort];
+  } else {
+    candidateEfforts = entry.allowedEfforts.filter((eff) => effortIndex(eff) <= effortIndex(maxEffort));
+    if (candidateEfforts.length === 0) {
+      candidateEfforts = [entry.allowedEfforts[0]];
+    }
+  }
+
+  const evaluated = candidateEfforts.map((eff) => {
+    const delta = typeof modelDeltas[eff] === "number" ? modelDeltas[eff] : (defaultDeltas[eff] ?? 0);
+    const effectiveBenchmarkScore = round1(clamp(baseScore + delta, 0, 100));
+    const mult = typeof burnMults[eff] === "number" ? burnMults[eff] : 1.0;
+    const turnBurn = round2(baseCostIndex * mult);
+    const efficiencyPenalty = round1(-Math.log2(1 + turnBurn) * profileCfg.efficiencyWeight * burnSensitivity);
+    const netValue = round1(effectiveBenchmarkScore + efficiencyPenalty);
+    return {
+      effort: eff,
+      options: [{ id: entry.effortOptionId, value: eff }],
+      turnBurn,
+      effectiveBenchmarkScore,
+      efficiencyPenalty,
+      burnSensitivity,
+      netValue,
+      meetsFloor: effectiveBenchmarkScore >= floor,
+    };
+  });
+
+  const floorPassing = evaluated.filter((e) => e.meetsFloor);
+  const pickPool = floorPassing.length > 0 ? floorPassing : evaluated;
+  pickPool.sort((a, b) => {
+    if (b.netValue !== a.netValue) return b.netValue - a.netValue;
+    return a.turnBurn - b.turnBurn;
+  });
+
+  return pickPool[0];
+}
+
+export function rankModelsForUseCase({
+  useCase,
+  liveState,
+  benchmarks,
+  telemetry,
+  config = {},
+  excludeLabs = [],
+  diversityBonusLabs = [],
+  preferFast = false,
+  budgetProfile = "pro_balanced",
+}) {
+  const activePools = Object.values(liveState.pools).filter((p) => p.available && p.hasUsageLimits !== false);
+  const avgWeeklyUsed =
+    activePools.length > 0
+      ? round1(activePools.reduce((sum, p) => sum + p.weeklyUsed, 0) / activePools.length)
+      : 0;
+
+  const floor = benchmarks.roleFloors?.[useCase] ?? 75;
+  const ranked = [];
+
+  for (const entry of liveState.catalog) {
+    const known = benchmarks.models?.[entry.model];
+    const profile = known ?? inferProvisionalProfile(entry.model, benchmarks);
+    const lab = profile.lab ?? inferLabFromSlug(entry.model);
+    if (excludeLabs.includes(lab)) continue;
+
+    const peakScore = typeof profile.scores?.[useCase] === "number" ? profile.scores[useCase] : 75;
+    const fastTie = preferFast ? (profile.scores?.fast_iteration ?? 70) * 0.08 : 0;
+    const benchmarkScore = round1(peakScore + fastTie);
+    const baseCostIndex = typeof profile.baseCostIndex === "number" ? profile.baseCostIndex : 1.5;
+
+    const forcedEffort = config.forcedEfforts?.[entry.model] ?? profile.forcedEffort ?? null;
+    const pool = liveState.pools[entry.pool];
+    const effPick = evaluateBestEffortForModel({
+      entry,
+      modelSlug: entry.model,
+      baseScore: benchmarkScore,
+      baseCostIndex,
+      useCase,
+      floor,
+      pool,
+      benchmarks,
+      budgetProfile,
+      preferFast,
+      forcedEffort,
+    });
+
+    const quota = computeQuotaAdjustment(pool, avgWeeklyUsed);
+    const modelKey = `${entry.instanceId}/${entry.model}`;
+    const telemetryAdjustment = computeTelemetryAdjustment(telemetry, modelKey, useCase);
+    const diversityBonus = diversityBonusLabs.includes(lab) ? 6 : 0;
+    const meetsFloor = effPick.effectiveBenchmarkScore >= floor;
+    const totalScore = round1(
+      effPick.effectiveBenchmarkScore +
+        effPick.efficiencyPenalty +
+        quota.adjustment +
+        telemetryAdjustment +
+        diversityBonus,
+    );
+
+    const reasonParts = [
+      `${effPick.effort} (burn=${effPick.turnBurn}x, eff=${effPick.efficiencyPenalty})`,
+      `bench=${effPick.effectiveBenchmarkScore}/${benchmarkScore}`,
+      `quota=${quota.adjustment >= 0 ? "+" : ""}${quota.adjustment} (${entry.pool}:${pool?.weeklyUsed ?? 100}%w/${pool?.fiveHourUsed ?? 100}%5h, ${quota.detail})`,
+    ];
+    if (forcedEffort && effPick.effort === forcedEffort) reasonParts.push("pinned");
+    if (telemetryAdjustment !== 0) reasonParts.push(`tel=${telemetryAdjustment >= 0 ? "+" : ""}${telemetryAdjustment}`);
+    if (diversityBonus > 0) reasonParts.push(`div=+${diversityBonus}`);
+    if (!meetsFloor) reasonParts.push(`below-floor(<${floor})`);
+    if (profile.isNewProvisional) reasonParts.push("new-canary");
+
+    const baseLabel = profile.label ?? entry.cacheName ?? entry.model;
+    const label = entry.instanceId === entry.driver ? baseLabel : `${baseLabel} [${entry.instanceId}]`;
+
+    ranked.push({
+      instanceId: entry.instanceId,
+      model: entry.model,
+      label:
+        entry.driver === "antigravity" && lab !== "google"
+          ? `${label} (3P)`
+          : label,
+      lab,
+      pool: entry.pool,
+      effort: effPick.effort,
+      options: effPick.options,
+      turnBurn: effPick.turnBurn,
+      baseCostIndex,
+      benchmarkScore,
+      effectiveBenchmarkScore: effPick.effectiveBenchmarkScore,
+      efficiencyPenalty: effPick.efficiencyPenalty,
+      quotaAdjustment: quota.adjustment,
+      telemetryAdjustment,
+      diversityBonus,
+      totalScore,
+      meetsFloor,
+      isNewProvisional: Boolean(profile.isNewProvisional),
+      reason: reasonParts.join(" | "),
+    });
+  }
+
+  ranked.sort((a, b) => {
+    if (a.meetsFloor !== b.meetsFloor) return a.meetsFloor ? -1 : 1;
+    if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+    return b.effectiveBenchmarkScore - a.effectiveBenchmarkScore;
+  });
+
+  return { avgWeeklyUsed, floor, ranked };
+}
+
+export function buildRoutingPlan({
+  task = "",
+  taskType = "auto",
+  mode = "full",
+  budgetProfile = null,
+  t3Home,
+  configPath,
+  benchmarksPath,
+  telemetryPath,
+  liveStateOverride = null,
+  configOverride = null,
+  benchmarksOverride = null,
+  telemetryOverride = null,
+  nowMs = Date.now(),
+} = {}) {
+  const config = configOverride ?? readUserConfig({ t3Home, configPath });
+  const benchmarks =
+    benchmarksOverride ?? readBenchmarks({ t3Home, configPath, benchmarksPath, configOverride: config });
+  const telemetry =
+    telemetryOverride ?? readTelemetry({ t3Home, telemetryPath });
+  const liveState =
+    liveStateOverride ?? readLiveProviderState({ nowMs, t3Home, configPath, configOverride: config });
+
+  const requestedProfile = budgetProfile || config.budgetProfile || "pro_balanced";
+  const resolvedProfile = benchmarks.budgetProfiles?.[requestedProfile]
+    ? requestedProfile
+    : "pro_balanced";
+
+  const detectedTaskType =
+    taskType && taskType !== "auto" && USE_CASES.includes(taskType)
+      ? taskType
+      : classifyTaskType(task);
+
+  const plannerUseCase =
+    detectedTaskType === "workflows_orchestration"
+      ? "workflows_orchestration"
+      : detectedTaskType === "frontend_ui"
+        ? "frontend_ui"
+        : "architecture_reasoning";
+
+  const implUseCase = mode === "quick" ? "fast_iteration" : detectedTaskType;
+
+  const plannerRank = rankModelsForUseCase({
+    useCase: plannerUseCase,
+    liveState,
+    benchmarks,
+    telemetry,
+    config,
+    budgetProfile: resolvedProfile,
+  });
+
+  const implRank = rankModelsForUseCase({
+    useCase: implUseCase,
+    liveState,
+    benchmarks,
+    telemetry,
+    config,
+    preferFast: mode === "quick",
+    budgetProfile: resolvedProfile,
+  });
+
+  const topImplLab = implRank.ranked[0]?.lab ?? null;
+  const distinctLabs = Array.from(new Set(implRank.ranked.map((r) => r.lab)));
+  const otherLabs = topImplLab ? distinctLabs.filter((l) => l !== topImplLab) : [];
+
+  const auditorRank = rankModelsForUseCase({
+    useCase: "debugging_audit",
+    liveState,
+    benchmarks,
+    telemetry,
+    config,
+    diversityBonusLabs: otherLabs,
+    budgetProfile: resolvedProfile,
+  });
+
+  const quickRank = rankModelsForUseCase({
+    useCase: "fast_iteration",
+    liveState,
+    benchmarks,
+    telemetry,
+    config,
+    preferFast: true,
+    budgetProfile: resolvedProfile,
+  });
+
+  const newModelsDetected = Array.from(
+    new Map(
+      liveState.catalog
+        .filter((e) => !benchmarks.models?.[e.model])
+        .map((e) => [e.model, `${e.instanceId}/${e.model}`]),
+    ).values(),
+  );
+
+  return {
+    checkedAt: liveState.checkedAt,
+    budgetProfile: resolvedProfile,
+    detectedTaskType,
+    plannerUseCase,
+    implUseCase,
+    avgWeeklyUsed: implRank.avgWeeklyUsed,
+    pools: liveState.pools,
+    newModelsDetected,
+    planner: plannerRank.ranked.slice(0, 6),
+    implementer: implRank.ranked.slice(0, 6),
+    auditor: auditorRank.ranked.slice(0, 6),
+    quick: quickRank.ranked.slice(0, 6),
+  };
+}
+
+export function scanModelRadar({
+  nowMs = Date.now(),
+  maxBenchmarkAgeDays = null,
+  t3Home,
+  configPath,
+  benchmarksPath,
+  liveStateOverride = null,
+  configOverride = null,
+  benchmarksOverride = null,
+} = {}) {
+  const config = configOverride ?? readUserConfig({ t3Home, configPath });
+  const benchmarks =
+    benchmarksOverride ?? readBenchmarks({ t3Home, configPath, benchmarksPath, configOverride: config });
+  const liveState =
+    liveStateOverride ?? readLiveProviderState({ nowMs, t3Home, configPath, configOverride: config });
+  const staleDays =
+    maxBenchmarkAgeDays ?? config.staleAfterDays ?? benchmarks.adoptionPolicy?.staleAfterDays ?? 7;
+  const updatedMs = Date.parse(benchmarks.updatedAt ?? "");
+  const benchmarkAgeDays = Number.isFinite(updatedMs)
+    ? round1(Math.max(0, (nowMs - updatedMs) / DAY_MS))
+    : 999;
+
+  const seen = new Set();
+  const newModels = [];
+  for (const entry of liveState.catalog) {
+    if (seen.has(entry.model)) continue;
+    seen.add(entry.model);
+    if (!benchmarks.models?.[entry.model]) {
+      const provisional = inferProvisionalProfile(entry.model, benchmarks);
+      newModels.push({
+        slug: entry.model,
+        instanceId: entry.instanceId,
+        label: entry.cacheName,
+        lab: provisional.lab,
+        pool: entry.pool,
+        templateUsed: provisional.templateUsed,
+      });
+    }
+  }
+
+  return {
+    checkedAt: new Date(nowMs).toISOString(),
+    benchmarkUpdatedAt: benchmarks.updatedAt ?? null,
+    benchmarkAgeDays,
+    staleAfterDays: staleDays,
+    hasNewModels: newModels.length > 0,
+    staleBenchmarks: benchmarkAgeDays >= staleDays,
+    newModels,
+    knownModelCount: Object.keys(benchmarks.models ?? {}).length,
+    liveCatalogCount: seen.size,
+  };
+}

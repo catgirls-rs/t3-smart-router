@@ -1,0 +1,185 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const MCP_BIN = path.resolve(TEST_DIR, "..", "bin", "t3-smart-router-mcp.mjs");
+
+function createMockHome() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "t3-sr-mcp-"));
+  fs.mkdirSync(path.join(home, "caches"), { recursive: true });
+  fs.writeFileSync(
+    path.join(home, "caches", "codex.json"),
+    JSON.stringify({
+      driver: "codex",
+      instanceId: "codex",
+      installed: true,
+      status: "ready",
+      models: [
+        {
+          slug: "gpt-6.3-astra",
+          name: "GPT-6.3-Astra",
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                type: "select",
+                options: [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }],
+              },
+            ],
+          },
+        },
+      ],
+      usageLimits: {
+        windows: [
+          { id: "primary", kind: "session", windowDurationMins: 300, usedPercent: 5 },
+          { id: "secondary", kind: "weekly", windowDurationMins: 10080, usedPercent: 10 },
+        ],
+      },
+    }),
+  );
+  return home;
+}
+
+function runNewlineSession(home) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [MCP_BIN], {
+      env: { ...process.env, T3CODE_HOME: home },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d.toString("utf8")));
+    child.stderr.on("data", (d) => (stderr += d.toString("utf8")));
+    child.on("error", reject);
+    child.on("close", (code) => {
+      const messages = stdout
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      resolve({ code, stderr, messages });
+    });
+
+    const requests = [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "quota_status", arguments: {} } },
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "route_recommend",
+          arguments: { task: "Build responsive dashboard modal", role: "implementer" },
+        },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: {
+          name: "route_record_outcome",
+          arguments: { instanceId: "codex", model: "gpt-6.3-astra", useCase: "frontend_ui", success: true, auditClean: true },
+        },
+      },
+      { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "model_radar_check", arguments: {} } },
+    ];
+
+    for (const r of requests) child.stdin.write(`${JSON.stringify(r)}\n`);
+    child.stdin.end();
+  });
+}
+
+function encodeFrame(obj) {
+  const body = JSON.stringify(obj);
+  return `Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`;
+}
+
+function parseFrames(raw) {
+  const buf = Buffer.from(raw, "utf8");
+  const out = [];
+  let offset = 0;
+  while (offset < buf.length) {
+    const sep = buf.indexOf("\r\n\r\n", offset);
+    if (sep === -1) break;
+    const header = buf.subarray(offset, sep).toString("utf8");
+    const len = Number(/Content-Length:\s*(\d+)/i.exec(header)[1]);
+    const start = sep + 4;
+    out.push(JSON.parse(buf.subarray(start, start + len).toString("utf8")));
+    offset = start + len;
+  }
+  return out;
+}
+
+function runContentLengthSession(home) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [MCP_BIN], {
+      env: { ...process.env, T3CODE_HOME: home },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d.toString("utf8")));
+    child.stderr.on("data", (d) => (stderr += d.toString("utf8")));
+    child.on("error", reject);
+    child.on("close", (code) => {
+      resolve({ code, stderr, messages: parseFrames(stdout) });
+    });
+
+    child.stdin.write(encodeFrame({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }));
+    child.stdin.write(encodeFrame({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "quota_status", arguments: {} } }));
+    child.stdin.end();
+  });
+}
+
+test("MCP server works E2E with newline-delimited JSON-RPC", async () => {
+  const home = createMockHome();
+  try {
+    const res = await runNewlineSession(home);
+    assert.equal(res.code, 0);
+    assert.equal(res.stderr, "");
+    assert.equal(res.messages.length, 6);
+
+    const tools = res.messages.find((m) => m.id === 2).result.tools.map((t) => t.name);
+    assert.deepEqual(tools, ["route_recommend", "quota_status", "route_record_outcome", "model_radar_check"]);
+
+    const quota = JSON.parse(res.messages.find((m) => m.id === 3).result.content[0].text);
+    assert.equal(quota.pools.codex.weeklyUsed, 10);
+
+    const rec = JSON.parse(res.messages.find((m) => m.id === 4).result.content[0].text);
+    assert.equal(rec.detectedTaskType, "frontend_ui");
+    assert.equal(rec.delegateTarget.providerInstanceId, "codex");
+    assert.equal(rec.delegateTarget.model, "gpt-6.3-astra");
+    assert.ok(rec.delegateTarget.options?.reasoningEffort);
+
+    const tel = JSON.parse(res.messages.find((m) => m.id === 5).result.content[0].text);
+    assert.equal(tel.recorded, true);
+    assert.ok(fs.existsSync(path.join(home, "smart-router-telemetry.json")));
+
+    const radar = JSON.parse(res.messages.find((m) => m.id === 6).result.content[0].text);
+    assert.equal(radar.liveCatalogCount, 1);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("MCP server works E2E with Content-Length framing", async () => {
+  const home = createMockHome();
+  try {
+    const res = await runContentLengthSession(home);
+    assert.equal(res.code, 0);
+    assert.equal(res.stderr, "");
+    assert.equal(res.messages.length, 2);
+    assert.equal(res.messages[0].result.serverInfo.name, "t3-smart-router");
+    const quota = JSON.parse(res.messages[1].result.content[0].text);
+    assert.equal(quota.pools.codex.fiveHourUsed, 5);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

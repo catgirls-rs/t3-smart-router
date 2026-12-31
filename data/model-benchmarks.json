@@ -1,0 +1,643 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-31T19:36:00Z",
+  "sources": [
+    "Artificial Analysis Intelligence Index v5.1",
+    "FrontierCode 2.0",
+    "Terminal-Bench 4.1 (tbench.ai)",
+    "Terminal-Bench-Science 0.1",
+    "AutomationBench 1.5",
+    "LMArena / WebDev Arena",
+    "HLE-Diamond",
+    "Google DeepMind SWE-sweep / FrontierSWE 2",
+    "Vals AI SWE-bench Multimodal",
+    "T3 Code usage-model-rates.json (API reference pricing)"
+  ],
+  "roleFloors": {
+    "backend_coding": 78,
+    "frontend_ui": 78,
+    "architecture_reasoning": 80,
+    "workflows_orchestration": 74,
+    "debugging_audit": 80,
+    "fast_iteration": 70
+  },
+  "adoptionPolicy": {
+    "promoteMinGain": 2.5,
+    "parityMinDelta": -1.0,
+    "parityCostReductionPct": 30,
+    "canaryBonus": 2.0,
+    "canaryMinRuns": 5,
+    "staleAfterDays": 7
+  },
+  "effortCalibration": {
+    "burnMultipliers": {
+      "low": 0.45,
+      "medium": 1.0,
+      "high": 1.8,
+      "xhigh": 3.2,
+      "max": 5.5
+    },
+    "defaultQualityDeltas": {
+      "low": -10,
+      "medium": -4,
+      "high": -1,
+      "xhigh": 0,
+      "max": 1
+    },
+    "modelOverrides": {
+      "claude-opus-5-6": { "low": -9, "medium": -2, "high": -0.5, "xhigh": 0, "max": 1 },
+      "claude-sonnet-5-6": { "low": -10, "medium": -5, "high": -1.5, "xhigh": 0, "max": 0.5 },
+      "gemini-helium": { "low": -16, "medium": -8, "high": -2.5, "xhigh": 0 },
+      "gpt-6.3-astra": { "low": -11, "medium": -4, "high": -1, "xhigh": 0, "max": 0.5 },
+      "gpt-6.2-sol": { "low": -9, "medium": -3.5, "high": -1, "xhigh": 0 }
+    }
+  },
+  "budgetProfiles": {
+    "pro_balanced": {
+      "efficiencyWeight": 3.4,
+      "maxEffortHeavy": "high",
+      "maxEffortMid": "high",
+      "maxEffortWorkhorse": "xhigh",
+      "sessionDowngradeThreshold": 50,
+      "sessionEmergencyThreshold": 75
+    },
+    "pro_saver": {
+      "efficiencyWeight": 5.5,
+      "maxEffortHeavy": "medium",
+      "maxEffortMid": "medium",
+      "maxEffortWorkhorse": "high",
+      "sessionDowngradeThreshold": 35,
+      "sessionEmergencyThreshold": 60
+    },
+    "max_plan": {
+      "efficiencyWeight": 2.0,
+      "maxEffortHeavy": "xhigh",
+      "maxEffortMid": "xhigh",
+      "maxEffortWorkhorse": "xhigh",
+      "sessionDowngradeThreshold": 65,
+      "sessionEmergencyThreshold": 85
+    },
+    "max_quality": {
+      "efficiencyWeight": 1.4,
+      "maxEffortHeavy": "xhigh",
+      "maxEffortMid": "xhigh",
+      "maxEffortWorkhorse": "xhigh",
+      "sessionDowngradeThreshold": 65,
+      "sessionEmergencyThreshold": 85
+    },
+    "api_budget": {
+      "efficiencyWeight": 6.2,
+      "maxEffortHeavy": "medium",
+      "maxEffortMid": "medium",
+      "maxEffortWorkhorse": "high",
+      "sessionDowngradeThreshold": 40,
+      "sessionEmergencyThreshold": 65
+    }
+  },
+  "models": {
+    "claude-opus-5-6": {
+      "label": "Claude Opus 5.6",
+      "lab": "anthropic",
+      "tier": "frontier",
+      "baseCostIndex": 2.0,
+      "status": "active",
+      "releasedAt": "2026-12-21",
+      "apiRefPer1M": { "input": 4.0, "output": 20.0 },
+      "raw": {
+        "aaIndexV51": 65,
+        "frontierCode2": 57.6,
+        "frontierCode2Medium": 56.0,
+        "terminalBench41": "70.3-73.0",
+        "terminalBenchScience": 79.3,
+        "automationBench15": 63.0,
+        "webDevArenaElo": 1914,
+        "lmArenaTextElo": null,
+        "hleDiamond": null,
+        "healthBench": 76.7,
+        "sweSweepAgy": null,
+        "sweSweepMini": null,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": null,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 96,
+        "frontend_ui": 94,
+        "architecture_reasoning": 95,
+        "workflows_orchestration": 85,
+        "debugging_audit": 95,
+        "fast_iteration": 78
+      }
+    },
+    "claude-fable-5-2": {
+      "label": "Claude Fable 5.2",
+      "lab": "anthropic",
+      "tier": "frontier",
+      "baseCostIndex": 4.0,
+      "status": "active",
+      "releasedAt": "2026-12-01",
+      "apiRefPer1M": { "input": 8.0, "output": 40.0, "fastInput": 16.0, "fastOutput": 80.0 },
+      "raw": {
+        "aaIndexV51": 62,
+        "frontierCode2": 50.2,
+        "frontierCode2Medium": null,
+        "terminalBench41": null,
+        "terminalBenchScience": null,
+        "automationBench15": null,
+        "webDevArenaElo": null,
+        "lmArenaTextElo": 1506,
+        "hleDiamond": 80.2,
+        "healthBench": null,
+        "sweSweepAgy": null,
+        "sweSweepMini": null,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": null,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 88,
+        "frontend_ui": 90,
+        "architecture_reasoning": 97,
+        "workflows_orchestration": 80,
+        "debugging_audit": 91,
+        "fast_iteration": 65
+      }
+    },
+    "gpt-6.3-astra": {
+      "label": "GPT-6.3-Astra",
+      "lab": "openai",
+      "tier": "frontier",
+      "baseCostIndex": 4.0,
+      "status": "active",
+      "releasedAt": "2026-12-01",
+      "apiRefPer1M": { "input": 8.0, "output": 40.0 },
+      "raw": {
+        "aaIndexV51": 61,
+        "frontierCode2": 44.1,
+        "frontierCode2Medium": null,
+        "terminalBench41": "67.3-68.2",
+        "terminalBenchScience": "78.9-82.9",
+        "automationBench15": 45.0,
+        "webDevArenaElo": 1933,
+        "lmArenaTextElo": 1552,
+        "hleDiamond": null,
+        "healthBench": 72.0,
+        "sweSweepAgy": null,
+        "sweSweepMini": null,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": 43.13,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 88,
+        "frontend_ui": 97,
+        "architecture_reasoning": 92,
+        "workflows_orchestration": 72,
+        "debugging_audit": 94,
+        "fast_iteration": 76
+      }
+    },
+    "claude-sonnet-5-6": {
+      "label": "Claude Sonnet 5.6",
+      "lab": "anthropic",
+      "tier": "workhorse",
+      "baseCostIndex": 1.0,
+      "status": "active",
+      "releasedAt": "2026-12-21",
+      "apiRefPer1M": { "input": 2.0, "output": 10.0 },
+      "raw": {
+        "aaIndexV51": 59.1,
+        "frontierCode2": 52.1,
+        "frontierCode2Medium": null,
+        "terminalBench41": "67.9-69.4",
+        "terminalBenchScience": 74.9,
+        "automationBench15": null,
+        "webDevArenaElo": null,
+        "lmArenaTextElo": null,
+        "hleDiamond": null,
+        "healthBench": null,
+        "sweSweepAgy": null,
+        "sweSweepMini": null,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": null,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 90,
+        "frontend_ui": 86,
+        "architecture_reasoning": 85,
+        "workflows_orchestration": 80,
+        "debugging_audit": 89,
+        "fast_iteration": 91
+      }
+    },
+    "gemini-4-neon": {
+      "label": "Gemini 4 Neon",
+      "lab": "google",
+      "tier": "frontier",
+      "baseCostIndex": 1.5,
+      "status": "active",
+      "releasedAt": "2026-11-01",
+      "apiRefPer1M": { "input": 3.0, "output": 15.0 },
+      "raw": {
+        "aaIndexV51": 59.1,
+        "frontierCode2": 46.2,
+        "frontierCode2Medium": null,
+        "terminalBench41": "61.2-65.2",
+        "terminalBenchScience": null,
+        "automationBench15": 71.0,
+        "webDevArenaElo": null,
+        "lmArenaTextElo": null,
+        "hleDiamond": null,
+        "healthBench": 75.1,
+        "sweSweepAgy": 39.0,
+        "sweSweepMini": 12.8,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": null,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 84,
+        "frontend_ui": 84,
+        "architecture_reasoning": 88,
+        "workflows_orchestration": 96,
+        "debugging_audit": 85,
+        "fast_iteration": 80
+      }
+    },
+    "gemini-pro-orchestrator-neon": {
+      "label": "Orchestrator (Neon)",
+      "lab": "google",
+      "tier": "frontier",
+      "baseCostIndex": 1.1,
+      "status": "active",
+      "releasedAt": "2026-11-01",
+      "apiRefPer1M": { "input": 3.0, "output": 15.0 },
+      "raw": {
+        "aaIndexV51": null,
+        "frontierCode2": null,
+        "frontierCode2Medium": null,
+        "terminalBench41": null,
+        "terminalBenchScience": null,
+        "automationBench15": null,
+        "webDevArenaElo": null,
+        "lmArenaTextElo": null,
+        "hleDiamond": null,
+        "healthBench": null,
+        "sweSweepAgy": null,
+        "sweSweepMini": null,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": null,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 83,
+        "frontend_ui": 83,
+        "architecture_reasoning": 86,
+        "workflows_orchestration": 94,
+        "debugging_audit": 83,
+        "fast_iteration": 85
+      }
+    },
+    "claude-opus-5-5": {
+      "label": "Claude Opus 5.5",
+      "lab": "anthropic",
+      "tier": "frontier",
+      "baseCostIndex": 2.0,
+      "status": "active",
+      "releasedAt": "2026-10-01",
+      "apiRefPer1M": { "input": 4.0, "output": 20.0 },
+      "raw": {
+        "aaIndexV51": 55,
+        "frontierCode2": null,
+        "frontierCode2Medium": null,
+        "terminalBench41": "65.8",
+        "terminalBenchScience": null,
+        "automationBench15": null,
+        "webDevArenaElo": 1821,
+        "lmArenaTextElo": null,
+        "hleDiamond": null,
+        "healthBench": null,
+        "sweSweepAgy": null,
+        "sweSweepMini": null,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": null,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 86,
+        "frontend_ui": 88,
+        "architecture_reasoning": 84,
+        "workflows_orchestration": 80,
+        "debugging_audit": 86,
+        "fast_iteration": 75
+      }
+    },
+    "gemini-4-carbon": {
+      "label": "Gemini 4 Carbon",
+      "lab": "google",
+      "tier": "frontier",
+      "baseCostIndex": 2.0,
+      "status": "active",
+      "releasedAt": "2026-10-01",
+      "apiRefPer1M": { "input": 4.0, "output": 20.0 },
+      "raw": {
+        "aaIndexV51": null,
+        "frontierCode2": null,
+        "frontierCode2Medium": null,
+        "terminalBench41": null,
+        "terminalBenchScience": null,
+        "automationBench15": null,
+        "webDevArenaElo": null,
+        "lmArenaTextElo": null,
+        "hleDiamond": null,
+        "healthBench": null,
+        "sweSweepAgy": null,
+        "sweSweepMini": 9.6,
+        "frontierSwe2": 61.2,
+        "sweBenchMultimodal": null,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 82,
+        "frontend_ui": 80,
+        "architecture_reasoning": 85,
+        "workflows_orchestration": 88,
+        "debugging_audit": 83,
+        "fast_iteration": 76
+      }
+    },
+    "gemini-pro-orchestrator": {
+      "label": "Orchestrator (Carbon)",
+      "lab": "google",
+      "tier": "frontier",
+      "baseCostIndex": 1.4,
+      "status": "active",
+      "releasedAt": "2026-10-01",
+      "apiRefPer1M": { "input": 4.0, "output": 20.0 },
+      "raw": {
+        "aaIndexV51": null,
+        "frontierCode2": null,
+        "frontierCode2Medium": null,
+        "terminalBench41": null,
+        "terminalBenchScience": null,
+        "automationBench15": null,
+        "webDevArenaElo": null,
+        "lmArenaTextElo": null,
+        "hleDiamond": null,
+        "healthBench": null,
+        "sweSweepAgy": null,
+        "sweSweepMini": null,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": null,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 81,
+        "frontend_ui": 79,
+        "architecture_reasoning": 84,
+        "workflows_orchestration": 87,
+        "debugging_audit": 81,
+        "fast_iteration": 78
+      }
+    },
+    "claude-sonnet-5-5": {
+      "label": "Claude Sonnet 5.5",
+      "lab": "anthropic",
+      "tier": "workhorse",
+      "baseCostIndex": 1.0,
+      "status": "active",
+      "releasedAt": "2026-10-01",
+      "apiRefPer1M": { "input": 2.0, "output": 10.0 },
+      "raw": {
+        "aaIndexV51": null,
+        "frontierCode2": null,
+        "frontierCode2Medium": null,
+        "terminalBench41": "63.9",
+        "terminalBenchScience": null,
+        "automationBench15": null,
+        "webDevArenaElo": null,
+        "lmArenaTextElo": null,
+        "hleDiamond": null,
+        "healthBench": null,
+        "sweSweepAgy": null,
+        "sweSweepMini": null,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": null,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 81,
+        "frontend_ui": 82,
+        "architecture_reasoning": 79,
+        "workflows_orchestration": 76,
+        "debugging_audit": 82,
+        "fast_iteration": 86
+      }
+    },
+    "gpt-6.2-sol": {
+      "label": "GPT-6.2-Sol",
+      "lab": "openai",
+      "tier": "workhorse",
+      "baseCostIndex": 1.0,
+      "status": "active",
+      "releasedAt": "2026-11-01",
+      "apiRefPer1M": { "input": 2.0, "output": 10.0 },
+      "raw": {
+        "aaIndexV51": 54,
+        "frontierCode2": null,
+        "frontierCode2Medium": null,
+        "terminalBench41": null,
+        "terminalBenchScience": null,
+        "automationBench15": null,
+        "webDevArenaElo": 1756,
+        "lmArenaTextElo": null,
+        "hleDiamond": null,
+        "healthBench": null,
+        "sweSweepAgy": null,
+        "sweSweepMini": null,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": null,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 80,
+        "frontend_ui": 83,
+        "architecture_reasoning": 80,
+        "workflows_orchestration": 72,
+        "debugging_audit": 82,
+        "fast_iteration": 90
+      }
+    },
+    "gemini-helium": {
+      "label": "Gemini Helium",
+      "lab": "google",
+      "tier": "workhorse",
+      "baseCostIndex": 0.75,
+      "status": "active",
+      "releasedAt": "2026-12-01",
+      "apiRefPer1M": { "input": 1.5, "output": 7.5 },
+      "raw": {
+        "aaIndexV51": 55,
+        "frontierCode2": 37.0,
+        "frontierCode2Medium": null,
+        "terminalBench41": "60.6",
+        "terminalBenchScience": null,
+        "automationBench15": null,
+        "webDevArenaElo": 1754,
+        "lmArenaTextElo": null,
+        "hleDiamond": null,
+        "healthBench": null,
+        "sweSweepAgy": 18.9,
+        "sweSweepMini": 9.1,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": null,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 77,
+        "frontend_ui": 82,
+        "architecture_reasoning": 78,
+        "workflows_orchestration": 82,
+        "debugging_audit": 78,
+        "fast_iteration": 93
+      }
+    },
+    "gpt-6.1-terra": {
+      "label": "GPT-6.1 Terra",
+      "lab": "openai",
+      "tier": "fast",
+      "baseCostIndex": 0.5,
+      "status": "active",
+      "releasedAt": "2026-10-01",
+      "apiRefPer1M": { "input": 1.0, "output": 5.0 },
+      "raw": {
+        "aaIndexV51": null,
+        "frontierCode2": null,
+        "frontierCode2Medium": null,
+        "terminalBench41": null,
+        "terminalBenchScience": null,
+        "automationBench15": null,
+        "webDevArenaElo": null,
+        "lmArenaTextElo": null,
+        "hleDiamond": null,
+        "healthBench": null,
+        "sweSweepAgy": null,
+        "sweSweepMini": null,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": null,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 73,
+        "frontend_ui": 74,
+        "architecture_reasoning": 72,
+        "workflows_orchestration": 70,
+        "debugging_audit": 74,
+        "fast_iteration": 88
+      }
+    },
+    "claude-haiku-5-5": {
+      "label": "Claude Haiku 5.5",
+      "lab": "anthropic",
+      "tier": "fast",
+      "baseCostIndex": 0.05,
+      "status": "active",
+      "releasedAt": "2026-11-01",
+      "apiRefPer1M": { "input": 0.1, "output": 0.5 },
+      "raw": {
+        "aaIndexV51": null,
+        "frontierCode2": null,
+        "frontierCode2Medium": null,
+        "terminalBench41": null,
+        "terminalBenchScience": null,
+        "automationBench15": null,
+        "webDevArenaElo": null,
+        "lmArenaTextElo": null,
+        "hleDiamond": null,
+        "healthBench": null,
+        "sweSweepAgy": null,
+        "sweSweepMini": null,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": null,
+        "compactCoding": 66.8
+      },
+      "scores": {
+        "backend_coding": 68,
+        "frontend_ui": 66,
+        "architecture_reasoning": 64,
+        "workflows_orchestration": 70,
+        "debugging_audit": 68,
+        "fast_iteration": 94
+      }
+    },
+    "gemini-4-hydrogen": {
+      "label": "Gemini 4 Hydrogen",
+      "lab": "google",
+      "tier": "fast",
+      "baseCostIndex": 0.75,
+      "status": "active",
+      "releasedAt": "2026-11-01",
+      "apiRefPer1M": { "input": 1.5, "output": 7.5 },
+      "raw": {
+        "aaIndexV51": null,
+        "frontierCode2": null,
+        "frontierCode2Medium": null,
+        "terminalBench41": null,
+        "terminalBenchScience": null,
+        "automationBench15": null,
+        "webDevArenaElo": null,
+        "lmArenaTextElo": null,
+        "hleDiamond": null,
+        "healthBench": null,
+        "sweSweepAgy": 13.5,
+        "sweSweepMini": 5.3,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": null,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 64,
+        "frontend_ui": 66,
+        "architecture_reasoning": 64,
+        "workflows_orchestration": 70,
+        "debugging_audit": 65,
+        "fast_iteration": 86
+      }
+    },
+    "gpt-6-luna": {
+      "label": "GPT-6-Luna",
+      "lab": "openai",
+      "tier": "fast",
+      "baseCostIndex": 0.25,
+      "status": "active",
+      "releasedAt": "2026-09-01",
+      "apiRefPer1M": null,
+      "raw": {
+        "aaIndexV51": null,
+        "frontierCode2": null,
+        "frontierCode2Medium": null,
+        "terminalBench41": null,
+        "terminalBenchScience": null,
+        "automationBench15": null,
+        "webDevArenaElo": null,
+        "lmArenaTextElo": null,
+        "hleDiamond": null,
+        "healthBench": null,
+        "sweSweepAgy": null,
+        "sweSweepMini": null,
+        "frontierSwe2": null,
+        "sweBenchMultimodal": null,
+        "compactCoding": null
+      },
+      "scores": {
+        "backend_coding": 60,
+        "frontend_ui": 60,
+        "architecture_reasoning": 58,
+        "workflows_orchestration": 62,
+        "debugging_audit": 60,
+        "fast_iteration": 82
+      }
+    }
+  }
+}

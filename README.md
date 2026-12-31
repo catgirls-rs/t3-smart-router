@@ -1,0 +1,126 @@
+# t3-smart-router
+
+[![CI](https://github.com/catgirls-rs/t3-smart-router/actions/workflows/ci.yml/badge.svg)](https://github.com/catgirls-rs/t3-smart-router/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![Node >= 22](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](./package.json)
+
+Zero-dependency, multi-quota, effort-aware model router for **T3 Code**.
+
+Ships as an **MCP server** (4 tools), a **CLI** (`t3-route`), and **2 optional durable workflows** (`tri-model-delivery`, `model-radar`). Requires **Node >= 22** and zero npm packages.
+
+## Why
+
+T3 Code's native fallback only switches from your default model to a fallback once a quota pool hits `100%`. When you juggle multiple subscriptions (Pro, Max, Codex, Antigravity, multi-account instances, or API-backed providers), that causes two problems:
+
+1. **Unbalanced quota burn** — one pool hits its 5-hour or weekly wall while another resets unused.
+2. **Overspending effort** — running frontier models at `xhigh`/`max` burns ~3–5.5× more quota per turn than `medium`/`high` even when benchmark accuracy barely changes.
+
+`t3-smart-router` reads every ready provider cache in `$T3CODE_HOME/caches/*.json`, dynamically picks the optimal `(providerInstanceId, model, effort)` pair per subtask, equalizes usage across pools before resets, tracks local Bayesian outcomes, and alerts you when new models appear or benchmarks turn stale.
+
+## Quickstart
+
+```bash
+git clone https://github.com/catgirls-rs/t3-smart-router.git
+cd t3-smart-router
+node ./bin/t3-route.mjs init --workflows
+```
+
+Check your setup (read-only):
+
+```bash
+node ./bin/t3-route.mjs doctor
+node ./bin/t3-route.mjs status
+node ./bin/t3-route.mjs recommend "Build responsive catalog modal" --role implementer
+```
+
+To use the CLI from anywhere, run `npm link` inside the repo (or install globally once published) so `t3-route` and `t3-smart-router-mcp` are on your `PATH`.
+
+> **Safe install:** `init` writes a backup at `$T3CODE_HOME/userdata/settings.json.bak`, preserves all existing MCP servers and settings, and only creates `$T3CODE_HOME/smart-router.config.json` if it does not already exist. Use `--dry-run` to preview changes first.
+
+## 4 MCP Tools
+
+Registered automatically as `t3-smart-router` in `settings.json` (`eagerMcpServers`):
+
+| Tool | Purpose |
+| --- | --- |
+| `route_recommend` | Returns the ranked `model@effort` pair and a ready-to-use `delegateTarget` for `delegate_task`, plus top fallbacks and pool snapshots. |
+| `quota_status` | Summarizes 5h/session usage, weekly/cycle usage, pace delta, hours to reset, and equalizer adjustments across all active pools. |
+| `route_record_outcome` | Records task success and clean-audit verdicts into `$T3CODE_HOME/smart-router-telemetry.json` for Bayesian re-ranking. |
+| `model_radar_check` | Zero-token scan comparing live provider caches against `data/model-benchmarks.json` to flag new slugs or stale scores. |
+
+## CLI Commands
+
+```bash
+t3-route status [--t3-home <path>] [--json]
+t3-route recommend "<task>" [--role planner|implementer|auditor|quick] [--type auto|...] [--profile pro_balanced|pro_saver|max_plan|max_quality|api_budget] [--exclude-lab <lab>] [--json]
+t3-route radar [--t3-home <path>] [--json]
+t3-route doctor [--t3-home <path>] [--json]
+t3-route init [--workflows] [--no-mcp] [--profile <profile>] [--locale en|es] [--dry-run]
+t3-route uninstall [--workflows] [--t3-home <path>]
+```
+
+## 5 Budget Profiles
+
+| Profile | `efficiencyWeight` | Heavy Max Effort | Mid Max Effort | Workhorse Max Effort | 5h Downgrade / Emergency | Intended Plan |
+| --- | ---: | --- | --- | --- | --- | --- |
+| `pro_balanced` (default) | `3.4` | `high` | `high` | `xhigh` | `50%` / `75%` | Standard Pro tiers with tight 5h windows |
+| `pro_saver` | `5.5` | `medium` | `medium` | `high` | `35%` / `60%` | End-of-week conservation |
+| `max_plan` | `2.0` | `xhigh` (`high` if `5h >= 50%`) | `xhigh` | `xhigh` | `65%` / `85%` | High-capacity subscriptions (Max / Pro+) |
+| `max_quality` | `1.4` | `xhigh` (`high` if `5h >= 35%` or `wk >= 70%`) | `xhigh` | `xhigh` | `65%` / `85%` | Critical launches when quota is fresh |
+| `api_budget` | `6.2` | `medium` | `medium` | `high` | `40%` / `65%` | Pay-per-token API cost control |
+
+## User Configuration (`$T3CODE_HOME/smart-router.config.json`)
+
+Keep personal preferences out of the repo defaults. See [`examples/smart-router.config.example.json`](./examples/smart-router.config.example.json):
+
+```json
+{
+  "budgetProfile": "pro_balanced",
+  "locale": "en",
+  "forcedEfforts": {
+    "gemini-4-neon": "xhigh"
+  },
+  "disabledModels": [],
+  "disabledInstances": [],
+  "roleFloors": {
+    "backend_coding": 78,
+    "frontend_ui": 78,
+    "architecture_reasoning": 80,
+    "workflows_orchestration": 74,
+    "debugging_audit": 80,
+    "fast_iteration": 70
+  },
+  "staleAfterDays": 7
+}
+```
+
+- `forcedEfforts`: pin specific model slugs to an effort level (must be supported by that model's live option descriptor).
+- `disabledModels`: exclude by slug (`"gpt-6-luna"`) or instance/slug (`"codex/gpt-6-luna"`).
+- `disabledInstances`: skip whole provider instances (e.g., `"claude-personal"`).
+- `roleFloors`: override minimum effective benchmark score per task type before falling back.
+- `staleAfterDays`: days before `model-radar` treats benchmark data as stale (default `7`).
+
+## Universal Provider & Multi-Account Discovery
+
+The router scans every `*.json` file in `$T3CODE_HOME/caches/` where `driver` and `instanceId` are strings, `installed !== false`, and `status === "ready"`:
+
+- `antigravity` driver instances split into `${instanceId}:gemini` and `${instanceId}:3p`.
+- All other drivers (`claudeAgent`, `codex`, `cursor`, `opencode`, `githubCopilot`, `kiro`, `pi`, `muse`, `grok`, plus multi-account instances like `claude-work` and `claude-personal`) map to `${instanceId}`.
+- Session windows are matched by `kind === "session"`, `windowDurationMins <= 600`, or standard IDs (`five_hour`, `primary`, `session`, `*-5h`).
+- Weekly/cycle windows are matched by `kind === "weekly" | "monthly"`, `windowDurationMins > 600`, or IDs (`seven_day`, `secondary`, `weekly`, `monthly`, `totalPercentUsed`, `apiPercentUsed`, `*-weekly`). Flat `usageLimits.totalPercentUsed` / `apiPercentUsed` fields are supported as fallback.
+
+## Durable Workflows (`--workflows`)
+
+1. **`tri-model-delivery`** (`full`, `quick`, `audit` modes) — dynamically routes planner, implementer, and a **cross-family adversarial auditor**, pauses for human approval via `ask()` in `full` mode, passes canonical `[{ id, value }]` effort options, and records telemetry.
+2. **`model-radar`** (`every("24 hours")`) — skips at **0 tokens** when no new model slugs exist and benchmarks are newer than `staleAfterDays` (`7`). Otherwise researches public benchmarks and asks before writing `active` or `canary` updates.
+
+> **Why phase-based routing?** Switching models mid-thread invalidates prompt caches (50k–200k tokens). Routing per workflow phase or subtask (`delegate_task`) keeps prompt caching intact.
+
+## Development
+
+```bash
+npm test
+npm run doctor
+```
+
+MIT © 2026 t3-smart-router contributors. See [CONTRIBUTING.md](./CONTRIBUTING.md) and [docs/BENCHMARKS.md](./docs/BENCHMARKS.md).

@@ -1,0 +1,236 @@
+#!/usr/bin/env node
+import { installToT3, runDoctor, uninstallFromT3 } from "../src/installer.mjs";
+import {
+  BUDGET_PROFILES,
+  buildRoutingPlan,
+  computeQuotaAdjustment,
+  rankModelsForUseCase,
+  readBenchmarks,
+  readLiveProviderState,
+  readTelemetry,
+  readUserConfig,
+  scanModelRadar,
+} from "../src/router-engine.mjs";
+
+const VERSION = "0.1.0";
+const args = process.argv.slice(2);
+const cmd = args[0] ?? "--help";
+
+function getFlag(name, fallback = null) {
+  const idx = args.indexOf(name);
+  if (idx === -1 || idx + 1 >= args.length) return fallback;
+  return args[idx + 1];
+}
+
+const asJson = args.includes("--json");
+const t3Home = getFlag("--t3-home", undefined);
+
+function toDelegateTarget(c) {
+  const opts = {};
+  for (const o of c.options ?? []) opts[o.id] = o.value;
+  return {
+    providerInstanceId: c.instanceId,
+    model: c.model,
+    ...(Object.keys(opts).length > 0 ? { options: opts } : {}),
+  };
+}
+
+function showHelp() {
+  console.log(`t3-smart-router v${VERSION}
+
+Usage:
+  t3-route status [--t3-home <path>] [--json]
+  t3-route recommend "<task>" [--role planner|implementer|auditor|quick] [--type auto|...] [--profile ${BUDGET_PROFILES.join("|")}] [--exclude-lab <lab>] [--t3-home <path>] [--json]
+  t3-route radar [--t3-home <path>] [--json]
+  t3-route doctor [--t3-home <path>] [--json]
+  t3-route init [--workflows] [--no-mcp] [--profile <profile>] [--locale en|es] [--dry-run] [--t3-home <path>] [--json]
+  t3-route uninstall [--workflows] [--t3-home <path>] [--json]
+  t3-route --version
+  t3-route --help`);
+}
+
+if (cmd === "--help" || cmd === "-h" || cmd === "help") {
+  showHelp();
+  process.exit(0);
+}
+
+if (cmd === "--version" || cmd === "-v") {
+  console.log(VERSION);
+  process.exit(0);
+}
+
+if (cmd === "doctor") {
+  const report = runDoctor({ t3Home });
+  if (asJson) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(`t3-smart-router doctor | T3CODE_HOME=${report.t3Home}`);
+    for (const c of report.checks) {
+      console.log(`  [${c.ok ? "OK" : "WARN"}] ${c.name.padEnd(18)} ${c.detail}`);
+    }
+  }
+  process.exit(report.ok ? 0 : 1);
+}
+
+if (cmd === "init") {
+  const result = installToT3({
+    t3Home,
+    installWorkflows: args.includes("--workflows"),
+    installMcp: !args.includes("--no-mcp"),
+    budgetProfile: getFlag("--profile", "pro_balanced"),
+    locale: getFlag("--locale", "en"),
+    dryRun: args.includes("--dry-run"),
+  });
+  if (asJson) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    console.log(`t3-smart-router init${result.dryRun ? " (dry-run)" : ""} | T3CODE_HOME=${result.t3Home}`);
+    for (const action of result.actions) {
+      console.log(`  - ${action}`);
+    }
+  }
+  process.exit(0);
+}
+
+if (cmd === "uninstall") {
+  const result = uninstallFromT3({
+    t3Home,
+    removeWorkflows: args.includes("--workflows"),
+  });
+  if (asJson) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    console.log(`t3-smart-router uninstall | T3CODE_HOME=${result.t3Home}`);
+    if (result.actions.length === 0) {
+      console.log("  Nothing to remove.");
+    } else {
+      for (const action of result.actions) console.log(`  - ${action}`);
+    }
+  }
+  process.exit(0);
+}
+
+if (cmd === "status") {
+  const live = readLiveProviderState({ t3Home });
+  const active = Object.values(live.pools).filter((p) => p.available && p.hasUsageLimits !== false);
+  const avg =
+    active.length > 0
+      ? Math.round((active.reduce((s, p) => s + p.weeklyUsed, 0) / active.length) * 10) / 10
+      : 0;
+  const rows = Object.entries(live.pools).map(([pool, p]) => {
+    const q = computeQuotaAdjustment(p, avg);
+    return { pool, ...p, quotaAdjustment: q.adjustment, quotaDetail: q.detail };
+  });
+  if (asJson) {
+    console.log(JSON.stringify({ checkedAt: live.checkedAt, avgWeeklyUsed: avg, pools: rows }, null, 2));
+  } else {
+    console.log(`T3 Code Quotas (${live.checkedAt}) | Avg weekly: ${avg}%`);
+    console.log("Pool                 | 5h    | Week  | Pace  | Reset   | Adj");
+    console.log("---------------------+-------+-------+-------+---------+-------");
+    for (const r of rows) {
+      const five = r.hasUsageLimits === false ? "  n/a" : `${r.fiveHourUsed}%`.padStart(5);
+      const week = r.hasUsageLimits === false ? "  n/a" : `${r.weeklyUsed}%`.padStart(5);
+      const pace = r.paceDelta === null ? "  n/a" : `${r.paceDelta >= 0 ? "+" : ""}${r.paceDelta}%`.padStart(5);
+      const hrs = r.hoursToWeeklyReset === null ? "    n/a" : `${r.hoursToWeeklyReset}h`.padStart(7);
+      const adj = `${r.quotaAdjustment >= 0 ? "+" : ""}${r.quotaAdjustment}`.padStart(6);
+      console.log(`${r.pool.padEnd(20)} | ${five} | ${week} | ${pace} | ${hrs} | ${adj}`);
+    }
+  }
+  process.exit(0);
+}
+
+if (cmd === "radar") {
+  const res = scanModelRadar({ t3Home });
+  if (asJson) {
+    console.log(JSON.stringify(res, null, 2));
+  } else {
+    console.log(
+      `Model Radar | known=${res.knownModelCount} | live=${res.liveCatalogCount} | age=${res.benchmarkAgeDays}d (max ${res.staleAfterDays}d) | new=${res.newModels.length} | stale=${res.staleBenchmarks}`,
+    );
+    for (const m of res.newModels) {
+      console.log(`  + NEW: ${m.instanceId}/${m.slug} (${m.label}, template=${m.templateUsed ?? "none"})`);
+    }
+    if (res.newModels.length === 0 && !res.staleBenchmarks) {
+      console.log("  Up to date (0 tokens needed).");
+    }
+  }
+  process.exit(0);
+}
+
+if (cmd === "recommend") {
+  const task = args[1];
+  if (!task || task.startsWith("--")) {
+    console.error("Missing task description.");
+    showHelp();
+    process.exit(1);
+  }
+  const config = readUserConfig({ t3Home });
+  const role = getFlag("--role", "implementer");
+  const taskType = getFlag("--type", "auto");
+  const budgetProfile = getFlag("--profile", config.budgetProfile ?? "pro_balanced");
+  const excludeLab = getFlag("--exclude-lab", null);
+
+  const plan = buildRoutingPlan({ t3Home, task, taskType, budgetProfile, configOverride: config });
+  let list = plan[role] ?? plan.implementer;
+  if (excludeLab) {
+    const benchmarks = readBenchmarks({ t3Home, configOverride: config });
+    const telemetry = readTelemetry({ t3Home });
+    const liveState = readLiveProviderState({ t3Home, configOverride: config });
+    const uc =
+      role === "auditor"
+        ? "debugging_audit"
+        : role === "quick"
+          ? "fast_iteration"
+          : role === "planner"
+            ? plan.plannerUseCase
+            : plan.implUseCase;
+    const distinctLabs = Array.from(
+      new Set(liveState.catalog.map((e) => benchmarks.models?.[e.model]?.lab).filter(Boolean)),
+    );
+    const otherLabs = distinctLabs.filter((l) => l !== excludeLab);
+    list = rankModelsForUseCase({
+      useCase: uc,
+      liveState,
+      benchmarks,
+      telemetry,
+      config,
+      excludeLabs: [excludeLab],
+      diversityBonusLabs: role === "auditor" ? otherLabs : [],
+      preferFast: role === "quick",
+      budgetProfile: plan.budgetProfile,
+    }).ranked.slice(0, 6);
+  }
+
+  const top3 = list.slice(0, 3);
+  if (asJson) {
+    console.log(
+      JSON.stringify(
+        {
+          detectedTaskType: plan.detectedTaskType,
+          role,
+          budgetProfile: plan.budgetProfile,
+          excludeLab,
+          recommended: top3[0] ? { ...top3[0], delegateTarget: toDelegateTarget(top3[0]) } : null,
+          alternatives: top3.slice(1).map((c) => ({ ...c, delegateTarget: toDelegateTarget(c) })),
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    console.log(
+      `Route | type=${plan.detectedTaskType} | role=${role} | profile=${plan.budgetProfile}${excludeLab ? ` | exclude=${excludeLab}` : ""}`,
+    );
+    top3.forEach((c, i) => {
+      console.log(
+        `  #${i + 1} ${c.instanceId}/${c.model}@${c.effort}  score=${c.totalScore}  burn=${c.turnBurn}x  target=${JSON.stringify(toDelegateTarget(c))}`,
+      );
+      console.log(`     ${c.reason}`);
+    });
+  }
+  process.exit(0);
+}
+
+console.error(`Unknown subcommand: ${cmd}`);
+showHelp();
+process.exit(1);

@@ -1,0 +1,18 @@
+{
+  "budgetProfile": "pro_balanced",
+  "locale": "en",
+  "forcedEfforts": {
+    "gemini-4-neon": "xhigh"
+  },
+  "disabledModels": [],
+  "disabledInstances": [],
+  "roleFloors": {
+    "backend_coding": 78,
+    "frontend_ui": 78,
+    "architecture_reasoning": 80,
+    "workflows_orchestration": 74,
+    "debugging_audit": 80,
+    "fast_iteration": 70
+  },
+  "staleAfterDays": 7
+}

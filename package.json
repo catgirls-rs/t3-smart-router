@@ -1,0 +1,52 @@
+{
+  "name": "t3-smart-router",
+  "version": "0.1.0",
+  "description": "Zero-dependency multi-quota, effort-aware model router (MCP server, CLI, and durable workflows) for T3 Code.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/catgirls-rs/t3-smart-router.git"
+  },
+  "homepage": "https://github.com/catgirls-rs/t3-smart-router#readme",
+  "bugs": {
+    "url": "https://github.com/catgirls-rs/t3-smart-router/issues"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "t3-route": "./bin/t3-route.mjs",
+    "t3-smart-router-mcp": "./bin/t3-smart-router-mcp.mjs"
+  },
+  "exports": {
+    ".": "./src/router-engine.mjs",
+    "./installer": "./src/installer.mjs",
+    "./mcp": "./src/mcp-server.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "data/",
+    "workflows/",
+    "examples/",
+    "docs/",
+    "README.md",
+    "CONTRIBUTING.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "doctor": "node ./bin/t3-route.mjs doctor"
+  },
+  "keywords": [
+    "t3code",
+    "mcp",
+    "model-router",
+    "llm-routing",
+    "quota-balancing",
+    "multi-agent",
+    "benchmarks",
+    "zero-dependency"
+  ]
+}

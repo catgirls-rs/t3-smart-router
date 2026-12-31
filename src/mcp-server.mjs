@@ -1,0 +1,436 @@
+import {
+  BUDGET_PROFILES,
+  buildRoutingPlan,
+  computeQuotaAdjustment,
+  rankModelsForUseCase,
+  readBenchmarks,
+  readLiveProviderState,
+  readTelemetry,
+  readUserConfig,
+  recordTelemetry,
+  scanModelRadar,
+  USE_CASES,
+} from "./router-engine.mjs";
+
+const SERVER_INFO = {
+  name: "t3-smart-router",
+  version: "0.1.0",
+};
+
+export const TOOLS = [
+  {
+    name: "route_recommend",
+    description:
+      "Recommend the optimal model@effort pair (with delegateTarget ready for delegate_task) by combining benchmarks, 5h/weekly quota pacing, cross-pool co-draining, Bayesian telemetry, and cross-family diversity.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: { type: "string", description: "Concrete description of the task to perform or delegate." },
+        role: {
+          type: "string",
+          enum: ["planner", "implementer", "auditor", "quick"],
+          description: "Subtask role (default: implementer).",
+        },
+        taskType: {
+          type: "string",
+          enum: ["auto", ...USE_CASES],
+          description: "Task category override (default: auto).",
+        },
+        mode: {
+          type: "string",
+          enum: ["full", "quick", "audit"],
+          description: "Workflow execution mode (default: full).",
+        },
+        budgetProfile: {
+          type: "string",
+          enum: BUDGET_PROFILES,
+          description: "Cost-vs-quality optimization profile (default: config budgetProfile or pro_balanced).",
+        },
+        excludeLab: {
+          type: "string",
+          description: "Exclude a model lab (e.g., anthropic, openai, google, deepseek) for cross-family audits.",
+        },
+      },
+      required: ["task"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "quota_status",
+    description:
+      "Read live quota windows across every ready T3 Code provider cache, including 5h/session usage, weekly/cycle usage, pace delta, hours to reset, and equalizer adjustments.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "route_record_outcome",
+    description:
+      "Record a task or audit outcome to update the router's local Bayesian telemetry.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        instanceId: { type: "string", description: "T3 Code provider instanceId." },
+        model: { type: "string", description: "Model slug executed." },
+        useCase: { type: "string", enum: USE_CASES },
+        role: { type: "string", description: "planner, implementer, auditor, or quick." },
+        success: { type: "boolean" },
+        auditClean: { type: "boolean" },
+        reason: { type: "string" },
+      },
+      required: ["instanceId", "model", "useCase", "success"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "model_radar_check",
+    description:
+      "Scan live T3 Code provider caches (0 tokens) against model-benchmarks.json to detect newly released models or stale benchmark data.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        maxBenchmarkAgeDays: {
+          type: "number",
+          description: "Days before benchmarks are flagged stale (default: config or 7).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+function toDelegateTarget(candidate) {
+  const optionsObj = {};
+  for (const opt of candidate.options ?? []) {
+    if (opt && typeof opt.id === "string") {
+      optionsObj[opt.id] = opt.value;
+    }
+  }
+  const target = {
+    providerInstanceId: candidate.instanceId,
+    model: candidate.model,
+  };
+  if (Object.keys(optionsObj).length > 0) {
+    target.options = optionsObj;
+  }
+  return target;
+}
+
+function summarizeCandidate(c) {
+  return {
+    providerInstanceId: c.instanceId,
+    model: c.model,
+    label: c.label,
+    lab: c.lab,
+    pool: c.pool,
+    effort: c.effort,
+    turnBurn: c.turnBurn,
+    effectiveBenchmarkScore: c.effectiveBenchmarkScore,
+    efficiencyPenalty: c.efficiencyPenalty,
+    quotaAdjustment: c.quotaAdjustment,
+    diversityBonus: c.diversityBonus,
+    totalScore: c.totalScore,
+    isNewProvisional: c.isNewProvisional,
+    reason: c.reason,
+    delegateTarget: toDelegateTarget(c),
+  };
+}
+
+function handleQuotaStatus(opts) {
+  const live = readLiveProviderState(opts);
+  const activePools = Object.values(live.pools).filter((p) => p.available && p.hasUsageLimits !== false);
+  const avgWeeklyUsed =
+    activePools.length > 0
+      ? Math.round((activePools.reduce((s, p) => s + p.weeklyUsed, 0) / activePools.length) * 10) / 10
+      : 0;
+
+  const pools = {};
+  const entries = [];
+  for (const [name, pool] of Object.entries(live.pools)) {
+    const q = computeQuotaAdjustment(pool, avgWeeklyUsed);
+    pools[name] = {
+      ...pool,
+      quotaAdjustment: q.adjustment,
+      quotaDetail: q.detail,
+    };
+    if (pool.available && pool.hasUsageLimits !== false) {
+      entries.push({ name, adjustment: q.adjustment, weeklyUsed: pool.weeklyUsed, fiveHourUsed: pool.fiveHourUsed });
+    }
+  }
+  entries.sort((a, b) => b.adjustment - a.adjustment);
+  const preferPool = entries[0]?.name ?? null;
+  const protectPool = entries[entries.length - 1]?.name ?? null;
+
+  return {
+    checkedAt: live.checkedAt,
+    avgWeeklyUsed,
+    pools,
+    summary:
+      preferPool && protectPool
+        ? `Prefer: ${preferPool} (${pools[preferPool].weeklyUsed}% wk, ${pools[preferPool].fiveHourUsed}% 5h). Protect: ${protectPool} (${pools[protectPool].weeklyUsed}% wk, ${pools[protectPool].fiveHourUsed}% 5h).`
+        : Object.keys(pools).length > 0
+          ? "Active providers detected without quota window telemetry."
+          : "No active provider caches available.",
+  };
+}
+
+function handleRouteRecommend(args = {}, opts = {}) {
+  const task = typeof args.task === "string" ? args.task : "";
+  if (!task.trim()) {
+    throw new Error("The 'task' field is required.");
+  }
+  const role = ["planner", "implementer", "auditor", "quick"].includes(args.role)
+    ? args.role
+    : "implementer";
+  const mode = ["full", "quick", "audit"].includes(args.mode) ? args.mode : "full";
+  const config = readUserConfig(opts);
+  const budgetProfile = BUDGET_PROFILES.includes(args.budgetProfile)
+    ? args.budgetProfile
+    : (config.budgetProfile ?? "pro_balanced");
+  const taskType = typeof args.taskType === "string" ? args.taskType : "auto";
+  const excludeLab =
+    typeof args.excludeLab === "string" && args.excludeLab.trim()
+      ? args.excludeLab.trim().toLowerCase()
+      : null;
+
+  const plan = buildRoutingPlan({ ...opts, task, taskType, mode, budgetProfile, configOverride: config });
+  let candidates = plan[role] ?? plan.implementer;
+
+  if (excludeLab) {
+    const benchmarks = readBenchmarks({ ...opts, configOverride: config });
+    const telemetry = readTelemetry(opts);
+    const liveState = readLiveProviderState({ ...opts, configOverride: config });
+    const useCase =
+      role === "auditor"
+        ? "debugging_audit"
+        : role === "quick"
+          ? "fast_iteration"
+          : role === "planner"
+            ? plan.plannerUseCase
+            : plan.implUseCase;
+    const distinctLabs = Array.from(
+      new Set(
+        liveState.catalog.map((e) => benchmarks.models?.[e.model]?.lab).filter(Boolean),
+      ),
+    );
+    const otherLabs = distinctLabs.filter((l) => l !== excludeLab);
+    candidates = rankModelsForUseCase({
+      useCase,
+      liveState,
+      benchmarks,
+      telemetry,
+      config,
+      excludeLabs: [excludeLab],
+      diversityBonusLabs: role === "auditor" ? otherLabs : [],
+      preferFast: role === "quick" || mode === "quick",
+      budgetProfile: plan.budgetProfile,
+    }).ranked.slice(0, 6);
+  }
+
+  const top = candidates[0];
+  if (!top) {
+    throw new Error("No eligible models available in ready provider caches.");
+  }
+
+  return {
+    checkedAt: plan.checkedAt,
+    role,
+    mode,
+    budgetProfile: plan.budgetProfile,
+    detectedTaskType: plan.detectedTaskType,
+    excludeLab,
+    avgWeeklyUsed: plan.avgWeeklyUsed,
+    newModelsDetected: plan.newModelsDetected,
+    recommended: summarizeCandidate(top),
+    delegateTarget: toDelegateTarget(top),
+    fallbacks: candidates.slice(1, 4).map(summarizeCandidate),
+    pools: plan.pools,
+  };
+}
+
+function handleRecordOutcome(args = {}, opts = {}) {
+  return recordTelemetry(
+    {
+      instanceId: String(args.instanceId ?? ""),
+      model: String(args.model ?? ""),
+      useCase: String(args.useCase ?? "backend_coding"),
+      role: typeof args.role === "string" ? args.role : "delegate",
+      success: args.success !== false,
+      auditClean: typeof args.auditClean === "boolean" ? args.auditClean : undefined,
+      reason: typeof args.reason === "string" ? args.reason : undefined,
+    },
+    opts,
+  );
+}
+
+function handleRadarCheck(args = {}, opts = {}) {
+  const maxDays =
+    typeof args.maxBenchmarkAgeDays === "number" && Number.isFinite(args.maxBenchmarkAgeDays)
+      ? args.maxBenchmarkAgeDays
+      : null;
+  return scanModelRadar({ ...opts, maxBenchmarkAgeDays: maxDays });
+}
+
+export function handleRpcMessage(msg, opts = {}) {
+  if (!msg || typeof msg !== "object") return null;
+  const { id, method, params } = msg;
+  const isNotification = id === undefined || id === null;
+
+  try {
+    if (method === "initialize") {
+      const protocolVersion =
+        typeof params?.protocolVersion === "string" ? params.protocolVersion : "2025-06-18";
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: SERVER_INFO,
+        },
+      };
+    }
+
+    if (method === "notifications/initialized" || isNotification) {
+      return null;
+    }
+
+    if (method === "ping") {
+      return { jsonrpc: "2.0", id, result: {} };
+    }
+
+    if (method === "tools/list") {
+      return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
+    }
+
+    if (method === "tools/call") {
+      const name = params?.name;
+      const args = params?.arguments ?? {};
+      let payload;
+      if (name === "route_recommend") payload = handleRouteRecommend(args, opts);
+      else if (name === "quota_status") payload = handleQuotaStatus(opts);
+      else if (name === "route_record_outcome") payload = handleRecordOutcome(args, opts);
+      else if (name === "model_radar_check") payload = handleRadarCheck(args, opts);
+      else {
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            isError: true,
+            content: [{ type: "text", text: `Unknown tool: ${name}` }],
+          },
+        };
+      }
+
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        },
+      };
+    }
+
+    return {
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    };
+  } catch (err) {
+    if (isNotification) return null;
+    if (method === "tools/call") {
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          isError: true,
+          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+        },
+      };
+    }
+    return {
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
+    };
+  }
+}
+
+export function startMcpServer(opts = {}) {
+  let framingMode = null;
+  let buffer = Buffer.alloc(0);
+
+  function writeMessage(obj) {
+    if (!obj) return;
+    const json = JSON.stringify(obj);
+    if (framingMode === "content-length") {
+      const byteLen = Buffer.byteLength(json, "utf8");
+      process.stdout.write(`Content-Length: ${byteLen}\r\n\r\n${json}`);
+    } else {
+      process.stdout.write(`${json}\n`);
+    }
+  }
+
+  function drainBuffer() {
+    while (buffer.length > 0) {
+      const preview = buffer.subarray(0, 32).toString("utf8").trimStart();
+      if (!preview) {
+        buffer = Buffer.alloc(0);
+        return;
+      }
+
+      if (framingMode === "content-length" || preview.startsWith("Content-Length:")) {
+        framingMode = "content-length";
+        const sepIdx = buffer.indexOf("\r\n\r\n");
+        const altIdx = sepIdx === -1 ? buffer.indexOf("\n\n") : -1;
+        const headerEnd = sepIdx !== -1 ? sepIdx : altIdx;
+        const endLen = sepIdx !== -1 ? 4 : 2;
+        if (headerEnd === -1) return;
+
+        const headerStr = buffer.subarray(0, headerEnd).toString("utf8");
+        const match = /Content-Length:\s*(\d+)/i.exec(headerStr);
+        if (!match) {
+          buffer = buffer.subarray(headerEnd + endLen);
+          continue;
+        }
+        const length = Number(match[1]);
+        const msgEnd = headerEnd + endLen + length;
+        if (buffer.length < msgEnd) return;
+        const bodyStr = buffer.subarray(headerEnd + endLen, msgEnd).toString("utf8");
+        buffer = buffer.subarray(msgEnd);
+        try {
+          const response = handleRpcMessage(JSON.parse(bodyStr), opts);
+          writeMessage(response);
+        } catch (err) {
+          process.stderr.write(`[t3-smart-router] invalid JSON body: ${err}\n`);
+        }
+      } else {
+        framingMode = "newline";
+        const nlIdx = buffer.indexOf("\n");
+        if (nlIdx === -1) return;
+        const line = buffer.subarray(0, nlIdx).toString("utf8").trim();
+        buffer = buffer.subarray(nlIdx + 1);
+        if (!line) continue;
+        try {
+          const response = handleRpcMessage(JSON.parse(line), opts);
+          writeMessage(response);
+        } catch (err) {
+          process.stderr.write(`[t3-smart-router] invalid JSON line: ${err}\n`);
+        }
+      }
+    }
+  }
+
+  process.stdin.on("data", (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    drainBuffer();
+  });
+
+  process.stdin.on("error", (err) => {
+    process.stderr.write(`[t3-smart-router] stdin error: ${err}\n`);
+  });
+
+  process.stdin.resume();
+}

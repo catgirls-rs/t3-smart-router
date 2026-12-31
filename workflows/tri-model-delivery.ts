@@ -1,0 +1,529 @@
+import {
+  buildRoutingPlan,
+  recordTelemetry,
+  rankModelsForUseCase,
+  readBenchmarks,
+  readLiveProviderState,
+  readTelemetry,
+  readUserConfig,
+} from "../src/router-engine.mjs";
+
+const { workflow, step, agent, ask, stop, title, tags } = T3;
+
+const OptionEntrySchema = Schema.Struct({
+  id: Schema.String,
+  value: Schema.String,
+});
+
+const CandidateSchema = Schema.Struct({
+  instanceId: Schema.String,
+  model: Schema.String,
+  label: Schema.String,
+  lab: Schema.String,
+  pool: Schema.String,
+  effort: Schema.String,
+  options: Schema.Array(OptionEntrySchema),
+  turnBurn: Schema.Number,
+  baseCostIndex: Schema.Number,
+  benchmarkScore: Schema.Number,
+  effectiveBenchmarkScore: Schema.Number,
+  efficiencyPenalty: Schema.Number,
+  quotaAdjustment: Schema.Number,
+  telemetryAdjustment: Schema.Number,
+  diversityBonus: Schema.Number,
+  totalScore: Schema.Number,
+  meetsFloor: Schema.Boolean,
+  isNewProvisional: Schema.Boolean,
+  reason: Schema.String,
+});
+
+const PoolEntrySchema = Schema.Struct({
+  name: Schema.String,
+  available: Schema.Boolean,
+  hasUsageLimits: Schema.Boolean,
+  fiveHourUsed: Schema.Number,
+  weeklyUsed: Schema.Number,
+  usedPercent: Schema.Number,
+  fiveHourResetsAt: Schema.NullOr(Schema.String),
+  weeklyResetsAt: Schema.NullOr(Schema.String),
+  elapsedWeeklyPct: Schema.NullOr(Schema.Number),
+  hoursToWeeklyReset: Schema.NullOr(Schema.Number),
+  paceDelta: Schema.NullOr(Schema.Number),
+});
+
+const QuotaPlanSchema = Schema.Struct({
+  checkedAt: Schema.String,
+  budgetProfile: Schema.String,
+  detectedTaskType: Schema.String,
+  plannerUseCase: Schema.String,
+  implUseCase: Schema.String,
+  avgWeeklyUsed: Schema.Number,
+  pools: Schema.Array(PoolEntrySchema),
+  newModelsDetected: Schema.Array(Schema.String),
+  planner: Schema.Array(CandidateSchema),
+  implementer: Schema.Array(CandidateSchema),
+  auditor: Schema.Array(CandidateSchema),
+  quick: Schema.Array(CandidateSchema),
+});
+
+const AuditVerdictSchema = Schema.Struct({
+  needsFixes: Schema.Boolean,
+  blockingIssues: Schema.String,
+  summary: Schema.String,
+});
+
+const TelemetryAckSchema = Schema.Struct({
+  recorded: Schema.Boolean,
+  modelKey: Schema.String,
+  useCase: Schema.String,
+});
+
+const PayloadSchema = Schema.Struct({
+  project: Schema.String,
+  task: Schema.String,
+  taskType: Schema.optional(
+    Schema.Literals([
+      "auto",
+      "backend_coding",
+      "frontend_ui",
+      "architecture_reasoning",
+      "workflows_orchestration",
+      "debugging_audit",
+      "fast_iteration",
+    ]),
+  ),
+  mode: Schema.optional(Schema.Literals(["full", "quick", "audit"])),
+  budgetProfile: Schema.optional(
+    Schema.Literals(["pro_balanced", "pro_saver", "max_plan", "max_quality", "api_budget"]),
+  ),
+  confirmPlan: Schema.optional(Schema.Boolean),
+});
+
+function serializePlan(plan) {
+  return {
+    ...plan,
+    pools: Object.entries(plan.pools).map(([name, pool]) => ({
+      name,
+      hasUsageLimits: pool.hasUsageLimits !== false,
+      available: pool.available,
+      fiveHourUsed: pool.fiveHourUsed,
+      weeklyUsed: pool.weeklyUsed,
+      usedPercent: pool.usedPercent,
+      fiveHourResetsAt: pool.fiveHourResetsAt,
+      weeklyResetsAt: pool.weeklyResetsAt,
+      elapsedWeeklyPct: pool.elapsedWeeklyPct,
+      hoursToWeeklyReset: pool.hoursToWeeklyReset,
+      paceDelta: pool.paceDelta,
+    })),
+  };
+}
+
+const runWithFallback = Effect.fn(function* (baseStepName, candidates, opts) {
+  const errors = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
+    const result = yield* agent.try(`${baseStepName}-${i}`, {
+      ...opts,
+      model: {
+        instanceId: candidate.instanceId,
+        model: candidate.model,
+        ...(Array.isArray(candidate.options) && candidate.options.length > 0
+          ? { options: candidate.options }
+          : {}),
+      },
+    });
+    if (result.outcome === "done") {
+      return { value: result.value, thread: result.thread, chosen: candidate };
+    }
+    errors.push(`${candidate.instanceId}/${candidate.model}@${candidate.effort}: ${result.reason}`);
+  }
+  return yield* stop(`All candidates failed in "${baseStepName}": ${errors.join(" | ")}`);
+});
+
+const ANTI_SYCOPHANCY_RULES = [
+  "STRICT ADVERSARIAL AUDIT MODE.",
+  "Do NOT praise, validate, or claim something works without verified technical evidence.",
+  "Assume bugs, regressions, edge cases, security gaps, or missed requirements exist.",
+  "Inspect git status, git diff, and relevant source files, and run checks/tests where applicable.",
+  "Report each finding with severity (critical/high/medium/low), exact file:line, root cause, and reproduction/evidence.",
+].join("\n");
+
+function getCrossFamilyAuditors(implLab, budgetProfile) {
+  const config = readUserConfig();
+  const benchmarks = readBenchmarks({ configOverride: config });
+  const telemetry = readTelemetry();
+  const liveState = readLiveProviderState({ configOverride: config });
+  const distinctLabs = Array.from(
+    new Set(liveState.catalog.map((e) => benchmarks.models?.[e.model]?.lab).filter(Boolean)),
+  );
+  const otherLabs = implLab ? distinctLabs.filter((l) => l !== implLab) : [];
+  return rankModelsForUseCase({
+    useCase: "debugging_audit",
+    liveState,
+    benchmarks,
+    telemetry,
+    config,
+    diversityBonusLabs: otherLabs,
+    budgetProfile: budgetProfile || config.budgetProfile || "pro_balanced",
+  }).ranked.slice(0, 6);
+}
+
+workflow(
+  "tri-model-delivery",
+  { version: 1, payload: PayloadSchema },
+  Effect.fn(function* (input) {
+    const mode = input.mode ?? "full";
+    const budgetProfile = input.budgetProfile;
+    const requestedTaskType = input.taskType ?? "auto";
+    const shouldConfirmPlan = input.confirmPlan ?? mode === "full";
+    const shortTask = input.task.replace(/\s+/g, " ").trim().slice(0, 72);
+
+    const quotaPlan = yield* step(
+      "choose-models-by-quota",
+      { returns: QuotaPlanSchema },
+      Effect.sync(() =>
+        serializePlan(
+          buildRoutingPlan({
+            task: input.task,
+            taskType: requestedTaskType,
+            mode,
+            budgetProfile,
+          }),
+        ),
+      ),
+    );
+
+    yield* title(`Tri-model [${mode}/${quotaPlan.budgetProfile}/${quotaPlan.detectedTaskType}]: ${shortTask}`);
+    yield* tags(["tri-model", mode, quotaPlan.budgetProfile, quotaPlan.detectedTaskType]);
+
+    if (mode === "audit") {
+      const auditRun = yield* runWithFallback("audit-primary", quotaPlan.auditor, {
+        project: input.project,
+        title: `Audit: ${shortTask}`,
+        interactionMode: "plan",
+        brief: [
+          ANTI_SYCOPHANCY_RULES,
+          "",
+          "First read AGENTS.md, CLAUDE.md, or README.md if present in the repository.",
+          `Detected task type: ${quotaPlan.detectedTaskType}.`,
+          `Audit goal: ${input.task}`,
+          "",
+          "Do not edit files. Return concrete findings ordered by severity.",
+        ].join("\n"),
+      });
+
+      const synthesisCandidates = quotaPlan.planner.filter((c) => c.lab !== auditRun.chosen.lab);
+      const synthesisPool = synthesisCandidates.length > 0 ? synthesisCandidates : quotaPlan.planner;
+
+      const synthesis = yield* runWithFallback("audit-synthesis", synthesisPool, {
+        project: input.project,
+        title: `Audit synthesis: ${shortTask}`,
+        interactionMode: "plan",
+        brief: [
+          "Act as a pragmatic principal architect.",
+          `Original task: ${input.task}`,
+          "",
+          `Adversarial report (${auditRun.chosen.label}):`,
+          auditRun.value,
+          "",
+          "Do not edit files. Separate verified high-impact issues from noise and deliver an ordered action plan.",
+        ].join("\n"),
+      });
+
+      yield* step(
+        "record-telemetry-audit",
+        { returns: TelemetryAckSchema },
+        Effect.sync(() => {
+          const res = recordTelemetry({
+            instanceId: auditRun.chosen.instanceId,
+            model: auditRun.chosen.model,
+            useCase: "debugging_audit",
+            role: "auditor",
+            success: true,
+            reason: auditRun.chosen.reason,
+          });
+          return { recorded: res.recorded, modelKey: res.modelKey, useCase: res.useCase };
+        }),
+      );
+
+      return {
+        mode,
+        detectedTaskType: quotaPlan.detectedTaskType,
+        newModelsDetected: quotaPlan.newModelsDetected,
+        quotas: quotaPlan.pools,
+        modelsUsed: { auditor: auditRun.chosen, planner: synthesis.chosen },
+        auditReport: auditRun.value,
+        architectSynthesis: synthesis.value,
+      };
+    }
+
+    if (mode === "quick") {
+      const execRun = yield* runWithFallback("quick-implement", quotaPlan.quick, {
+        project: input.project,
+        title: `Quick: ${shortTask}`,
+        brief: [
+          "Read AGENTS.md, CLAUDE.md, or README.md if present before editing.",
+          `Task: ${input.task}`,
+          "",
+          "Keep changes minimal and clean, run relevant checks/tests, and report exact files changed and command outputs.",
+        ].join("\n"),
+      });
+
+      const auditors = yield* step(
+        "pick-cross-family-auditor-quick",
+        { returns: Schema.Array(CandidateSchema) },
+        Effect.sync(() => getCrossFamilyAuditors(execRun.chosen.lab, quotaPlan.budgetProfile)),
+      );
+
+      const auditRun = yield* runWithFallback("quick-audit", auditors, {
+        project: input.project,
+        title: `Quick audit: ${shortTask}`,
+        interactionMode: "plan",
+        returns: AuditVerdictSchema,
+        brief: [
+          ANTI_SYCOPHANCY_RULES,
+          "",
+          `Original task: ${input.task}`,
+          `Implementer summary (${execRun.chosen.label}):`,
+          execRun.value,
+          "",
+          "Return { needsFixes, blockingIssues, summary }.",
+        ].join("\n"),
+      });
+
+      yield* step(
+        "record-telemetry-quick",
+        { returns: TelemetryAckSchema },
+        Effect.sync(() => {
+          const res = recordTelemetry({
+            instanceId: execRun.chosen.instanceId,
+            model: execRun.chosen.model,
+            useCase: "fast_iteration",
+            role: "quick",
+            success: true,
+            auditClean: !auditRun.value.needsFixes,
+            reason: execRun.chosen.reason,
+          });
+          return { recorded: res.recorded, modelKey: res.modelKey, useCase: res.useCase };
+        }),
+      );
+
+      let fixSummary = "";
+      if (auditRun.value.needsFixes) {
+        const fixRun = yield* agent.try("quick-fix", {
+          thread: execRun.thread,
+          brief: [
+            "Fix only the blocking findings identified by the audit, re-run checks/tests, and summarize the evidence:",
+            auditRun.value.blockingIssues,
+          ].join("\n\n"),
+        });
+        fixSummary =
+          fixRun.outcome === "done"
+            ? fixRun.value
+            : `Could not complete quick-fix automatically: ${fixRun.reason}`;
+      }
+
+      return {
+        mode,
+        detectedTaskType: quotaPlan.detectedTaskType,
+        newModelsDetected: quotaPlan.newModelsDetected,
+        quotas: quotaPlan.pools,
+        modelsUsed: { implementer: execRun.chosen, auditor: auditRun.chosen },
+        implementation: execRun.value,
+        audit: auditRun.value,
+        fixSummary,
+      };
+    }
+
+    const planRun = yield* runWithFallback("plan-architecture", quotaPlan.planner, {
+      project: input.project,
+      title: `Plan (${quotaPlan.detectedTaskType}): ${shortTask}`,
+      interactionMode: "plan",
+      brief: [
+        "Act as a pragmatic principal architect.",
+        "Read AGENTS.md, CLAUDE.md, or README.md and relevant source files before proposing changes.",
+        `Classified task type: ${quotaPlan.detectedTaskType}.`,
+        `Task: ${input.task}`,
+        "",
+        "Do not edit files yet. Provide a concrete plan with:",
+        "1. Verified context and key design decisions (including better alternatives if any).",
+        "2. Exact files to create or modify.",
+        "3. Bounded implementation steps and clear acceptance criteria.",
+        "4. Exact verification commands and risks to watch.",
+      ].join("\n"),
+    });
+
+    let currentPlan = planRun.value;
+    let approved = !shouldConfirmPlan;
+    const nextImpl = quotaPlan.implementer[0];
+
+    for (let round = 0; shouldConfirmPlan && !approved && round < 3; round += 1) {
+      const decision = yield* ask(`approve-plan-${round}`, {
+        title: "Approve plan before implementation",
+        data: {
+          budgetProfile: quotaPlan.budgetProfile,
+          taskType: quotaPlan.detectedTaskType,
+          planner: `${planRun.chosen.label} @ ${planRun.chosen.effort} (burn=${planRun.chosen.turnBurn}x | ${planRun.chosen.reason})`,
+          nextImplementer: nextImpl
+            ? `${nextImpl.label} @ ${nextImpl.effort} (burn=${nextImpl.turnBurn}x | ${nextImpl.reason})`
+            : "auto",
+          newModelsDetected: quotaPlan.newModelsDetected,
+          planPreview: currentPlan.slice(0, 1200),
+          round: round + 1,
+        },
+        choices: [
+          {
+            value: "approve",
+            description: `Implement with ${nextImpl ? `${nextImpl.label} @ ${nextImpl.effort} (burn=${nextImpl.turnBurn}x)` : "best available model"}`,
+          },
+          {
+            value: "revise",
+            description: `Ask ${planRun.chosen.label} to revise the plan`,
+            requireReason: true,
+          },
+          {
+            value: "cancel",
+            description: "Stop workflow here",
+          },
+        ],
+      });
+
+      if (decision.choice === "cancel") {
+        return yield* stop("Cancelled by user after reviewing the plan.");
+      }
+
+      if (decision.choice === "approve") {
+        approved = true;
+        break;
+      }
+
+      if (round >= 2) {
+        return yield* stop("Reached limit of 2 plan revision rounds.");
+      }
+
+      const revised = yield* agent.try(`revise-plan-${round}`, {
+        thread: planRun.thread,
+        brief: [
+          "Revise the plan without editing files yet, addressing these user comments:",
+          decision.reason ?? "",
+        ].join("\n\n"),
+      });
+
+      if (revised.outcome !== "done") {
+        return yield* stop(`Failed to revise plan: ${revised.reason}`);
+      }
+      currentPlan = revised.value;
+    }
+
+    const implRun = yield* runWithFallback("implement-plan", quotaPlan.implementer, {
+      project: input.project,
+      title: `Implement (${quotaPlan.detectedTaskType}): ${shortTask}`,
+      brief: [
+        "Implement the approved plan below cleanly and completely.",
+        "Follow AGENTS.md, CLAUDE.md, or README.md conventions. Avoid unnecessary refactors unless blocked by a real technical issue.",
+        "",
+        `Original task: ${input.task}`,
+        "",
+        "Approved plan:",
+        currentPlan,
+        "",
+        "When done, run relevant build/test/verification commands and report modified files, exact command results, and any remaining items.",
+      ].join("\n"),
+    });
+
+    const auditors = yield* step(
+      "pick-cross-family-auditor",
+      { returns: Schema.Array(CandidateSchema) },
+      Effect.sync(() => getCrossFamilyAuditors(implRun.chosen.lab, quotaPlan.budgetProfile)),
+    );
+
+    const auditRun = yield* runWithFallback("audit-adversarial", auditors, {
+      project: input.project,
+      title: `Audit: ${shortTask}`,
+      interactionMode: "plan",
+      returns: AuditVerdictSchema,
+      brief: [
+        ANTI_SYCOPHANCY_RULES,
+        "",
+        `Original task: ${input.task}`,
+        "Approved plan:",
+        currentPlan,
+        "",
+        `Implementer report (${implRun.chosen.label}):`,
+        implRun.value,
+        "",
+        "Inspect git diff and modified files. Return { needsFixes, blockingIssues, summary }.",
+      ].join("\n"),
+    });
+
+    yield* step(
+      "record-telemetry-impl",
+      { returns: TelemetryAckSchema },
+      Effect.sync(() => {
+        const res = recordTelemetry({
+          instanceId: implRun.chosen.instanceId,
+          model: implRun.chosen.model,
+          useCase: quotaPlan.implUseCase,
+          role: "implementer",
+          success: true,
+          auditClean: !auditRun.value.needsFixes,
+          reason: implRun.chosen.reason,
+        });
+        return { recorded: res.recorded, modelKey: res.modelKey, useCase: res.useCase };
+      }),
+    );
+
+    let fixSummary = "";
+    if (auditRun.value.needsFixes) {
+      const fixRun = yield* agent.try("fix-blocking-issues", {
+        thread: implRun.thread,
+        brief: [
+          "The adversarial audit found blocking issues. Fix root causes cleanly, re-run verification commands, and report real evidence:",
+          auditRun.value.blockingIssues,
+        ].join("\n\n"),
+      });
+      fixSummary =
+        fixRun.outcome === "done"
+          ? fixRun.value
+          : `Could not complete fix-blocking-issues: ${fixRun.reason}`;
+    }
+
+    const closingRun = yield* agent.try("closing-summary", {
+      thread: planRun.thread,
+      brief: [
+        "Close the delivery with a concise, factual summary (no filler).",
+        "Do not edit files. Summarize what shipped, what the audit found, verification results, and next steps.",
+        "",
+        `Profile: ${quotaPlan.budgetProfile} | Task type: ${quotaPlan.detectedTaskType}`,
+        `Planner: ${planRun.chosen.label} @ ${planRun.chosen.effort} (burn=${planRun.chosen.turnBurn}x | ${planRun.chosen.reason})`,
+        `Implementer: ${implRun.chosen.label} @ ${implRun.chosen.effort} (burn=${implRun.chosen.turnBurn}x | ${implRun.chosen.reason})`,
+        implRun.value,
+        "",
+        `Auditor (${auditRun.chosen.label} @ ${auditRun.chosen.effort}, burn=${auditRun.chosen.turnBurn}x, cross-family=${auditRun.chosen.lab !== implRun.chosen.lab}) — needsFixes=${auditRun.value.needsFixes}:`,
+        auditRun.value.summary,
+        auditRun.value.blockingIssues ? `Blocking issues:\n${auditRun.value.blockingIssues}` : "",
+        fixSummary ? `Fixes applied:\n${fixSummary}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+    });
+
+    return {
+      mode,
+      detectedTaskType: quotaPlan.detectedTaskType,
+      newModelsDetected: quotaPlan.newModelsDetected,
+      quotas: quotaPlan.pools,
+      modelsUsed: {
+        planner: planRun.chosen,
+        implementer: implRun.chosen,
+        auditor: auditRun.chosen,
+      },
+      audit: auditRun.value,
+      fixSummary,
+      closing:
+        closingRun.outcome === "done"
+          ? closingRun.value
+          : `Closing summary unavailable (${closingRun.reason}).`,
+    };
+  }),
+);
