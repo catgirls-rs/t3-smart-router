@@ -12,7 +12,7 @@ import {
   scanModelRadar,
 } from "../src/router-engine.mjs";
 
-const VERSION = "0.1.0";
+const VERSION = "0.1.1";
 const args = process.argv.slice(2);
 const cmd = args[0] ?? "--help";
 
@@ -43,8 +43,8 @@ Usage:
   t3-route recommend "<task>" [--role planner|implementer|auditor|quick] [--type auto|...] [--profile ${BUDGET_PROFILES.join("|")}] [--exclude-lab <lab>] [--t3-home <path>] [--json]
   t3-route radar [--t3-home <path>] [--json]
   t3-route doctor [--t3-home <path>] [--json]
-  t3-route init [--workflows] [--no-mcp] [--profile <profile>] [--locale en|es] [--dry-run] [--t3-home <path>] [--json]
-  t3-route uninstall [--workflows] [--t3-home <path>] [--json]
+  t3-route init [--workflows] [--rules] [--no-mcp] [--profile <profile>] [--locale en|es] [--dry-run] [--t3-home <path>] [--json]
+  t3-route uninstall [--workflows] [--rules] [--t3-home <path>] [--json]
   t3-route --version
   t3-route --help`);
 }
@@ -77,6 +77,7 @@ if (cmd === "init") {
     t3Home,
     installWorkflows: args.includes("--workflows"),
     installMcp: !args.includes("--no-mcp"),
+    installRules: args.includes("--rules"),
     budgetProfile: getFlag("--profile", "pro_balanced"),
     locale: getFlag("--locale", "en"),
     dryRun: args.includes("--dry-run"),
@@ -96,6 +97,7 @@ if (cmd === "uninstall") {
   const result = uninstallFromT3({
     t3Home,
     removeWorkflows: args.includes("--workflows"),
+    removeRules: args.includes("--rules"),
   });
   if (asJson) {
     console.log(JSON.stringify(result, null, 2));

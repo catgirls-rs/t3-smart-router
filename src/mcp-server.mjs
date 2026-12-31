@@ -14,8 +14,17 @@ import {
 
 const SERVER_INFO = {
   name: "t3-smart-router",
-  version: "0.1.0",
+  version: "0.1.1",
 };
+
+export const SERVER_INSTRUCTIONS = [
+  "Automatic model & effort routing via t3-smart-router:",
+  "- Before calling `delegate_task`, call `route_recommend` with the concrete `task` and `role` (`planner`, `implementer`, `auditor`, or `quick`), then pass its returned `delegateTarget` into `delegate_task.target`.",
+  "- For code reviews/audits after an implementation, call `route_recommend` with `role: \"auditor\"` and `excludeLab` set to the implementer's lab so audits are cross-family.",
+  "- Call `quota_status` when checking remaining 5h/weekly capacity across pools.",
+  "- Never switch models mid-thread (preserves prompt cache); route per phase or delegated subtask instead.",
+  "- After a delegated task finishes, call `route_record_outcome` with its outcome (`success`, and `auditClean` when audited) so routing improves from local telemetry.",
+].join("\n");
 
 export const TOOLS = [
   {
@@ -289,6 +298,7 @@ export function handleRpcMessage(msg, opts = {}) {
           protocolVersion,
           capabilities: { tools: {} },
           serverInfo: SERVER_INFO,
+          instructions: SERVER_INSTRUCTIONS,
         },
       };
     }

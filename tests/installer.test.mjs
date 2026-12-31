@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { installToT3, runDoctor, uninstallFromT3 } from "../src/installer.mjs";
+import {
+  installToT3,
+  RULES_END_MARKER,
+  RULES_START_MARKER,
+  runDoctor,
+  uninstallFromT3,
+} from "../src/installer.mjs";
 
 function makeTempT3Home() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "t3-sr-install-"));
@@ -104,5 +110,58 @@ test("installToT3 backs up settings, preserves existing MCP, installs workflows,
     assert.equal(fs.existsSync(path.join(home, "workflows", "lib", "smart-router-engine.mjs")), false);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("installToT3 --rules preserves user notes, is idempotent, updates doctor, and uninstalls cleanly", () => {
+  const t3Home = makeTempT3Home();
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "t3-sr-userhome-"));
+  try {
+    const claudeMd = path.join(fakeHome, ".claude", "CLAUDE.md");
+    const codexMd = path.join(fakeHome, ".codex", "AGENTS.md");
+    const geminiMd = path.join(fakeHome, ".gemini", "GEMINI.md");
+    fs.mkdirSync(path.dirname(claudeMd), { recursive: true });
+    fs.writeFileSync(claudeMd, "# My Personal Notes\n\nKeep TypeScript strict.\n", "utf8");
+
+    // Dry run must not touch global rule files
+    const dry = installToT3({ t3Home, homeDir: fakeHome, installRules: true, dryRun: true });
+    assert.equal(dry.rulesInstalled, true);
+    assert.equal(fs.existsSync(codexMd), false);
+    assert.equal(fs.existsSync(geminiMd), false);
+    assert.ok(!fs.readFileSync(claudeMd, "utf8").includes(RULES_START_MARKER));
+
+    // Real install
+    const res = installToT3({ t3Home, homeDir: fakeHome, installRules: true });
+    assert.equal(res.ok, true);
+    assert.equal(res.ruleFiles.length, 3);
+    const claudeText = fs.readFileSync(claudeMd, "utf8");
+    assert.ok(claudeText.includes("# My Personal Notes"));
+    assert.ok(claudeText.includes("Keep TypeScript strict."));
+    assert.ok(claudeText.includes(RULES_START_MARKER));
+    assert.ok(claudeText.includes(RULES_END_MARKER));
+    assert.equal(fs.existsSync(codexMd), true);
+    assert.equal(fs.existsSync(geminiMd), true);
+
+    // Second install must be idempotent (single marker pair)
+    installToT3({ t3Home, homeDir: fakeHome, installRules: true });
+    const claudeTwice = fs.readFileSync(claudeMd, "utf8");
+    assert.equal(claudeTwice.split(RULES_START_MARKER).length - 1, 1);
+    assert.equal(claudeTwice.split(RULES_END_MARKER).length - 1, 1);
+
+    // Doctor reports 3/3 global rules installed
+    const doctor = runDoctor({ t3Home, homeDir: fakeHome });
+    const rulesCheck = doctor.checks.find((c) => c.name === "global-rules");
+    assert.ok(rulesCheck.detail.startsWith("3/3 installed"));
+
+    // Uninstall removes only managed block, restoring user notes and deleting empty created files
+    const un = uninstallFromT3({ t3Home, homeDir: fakeHome, removeRules: true });
+    assert.equal(un.ok, true);
+    const claudeAfter = fs.readFileSync(claudeMd, "utf8");
+    assert.equal(claudeAfter, "# My Personal Notes\n\nKeep TypeScript strict.\n");
+    assert.equal(fs.existsSync(codexMd), false);
+    assert.equal(fs.existsSync(geminiMd), false);
+  } finally {
+    fs.rmSync(t3Home, { recursive: true, force: true });
+    fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });

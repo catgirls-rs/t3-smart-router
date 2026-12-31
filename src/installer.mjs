@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -15,6 +16,91 @@ const REPO_ROOT = path.resolve(MODULE_DIR, "..");
 const MCP_SERVER_NAME = "t3-smart-router";
 const WORKFLOW_FILES = ["tri-model-delivery.ts", "model-radar.ts"];
 const WORKFLOW_ENGINE_SHIM = "smart-router-engine.mjs";
+
+export const RULES_START_MARKER = "<!-- t3-smart-router:start -->";
+export const RULES_END_MARKER = "<!-- t3-smart-router:end -->";
+
+export const GLOBAL_RULES_CONTENT = [
+  RULES_START_MARKER,
+  "## Automatic Routing (`t3-smart-router`)",
+  "",
+  "When `t3-smart-router` MCP tools are available in this session:",
+  "- Before every `delegate_task`, call `route_recommend` with the concrete `task` and `role` (`planner`, `implementer`, `auditor`, or `quick`), then pass the returned `delegateTarget` into `delegate_task.target`.",
+  "- For code reviews or audits after an implementation, call `route_recommend` with `role: \"auditor\"` and `excludeLab` set to the implementer's lab so audits are cross-family.",
+  "- Call `quota_status` before planning parallel work or whenever checking 5h/weekly headroom across pools.",
+  "- Never switch models mid-thread (preserves prompt caching); route per phase or delegated subtask instead.",
+  "- For large multi-phase features or full audits, prefer the `tri-model-delivery` durable workflow when available.",
+  "- After a delegated task finishes, call `route_record_outcome` with `success` (and `auditClean` if audited) so future recommendations adapt from local telemetry.",
+  RULES_END_MARKER,
+].join("\n");
+
+function getGlobalRuleTargets(homeDir) {
+  const base = homeDir || os.homedir();
+  return [
+    { label: "claude", path: path.join(base, ".claude", "CLAUDE.md") },
+    { label: "codex", path: path.join(base, ".codex", "AGENTS.md") },
+    { label: "gemini", path: path.join(base, ".gemini", "GEMINI.md") },
+  ];
+}
+
+function hasManagedBlock(filePath) {
+  if (!fs.existsSync(filePath)) return false;
+  const text = fs.readFileSync(filePath, "utf8");
+  const start = text.indexOf(RULES_START_MARKER);
+  const end = text.indexOf(RULES_END_MARKER);
+  return start !== -1 && end !== -1 && end > start;
+}
+
+function upsertManagedBlock(filePath, block, { dryRun = false } = {}) {
+  let next;
+  let mode = "create";
+  if (fs.existsSync(filePath)) {
+    const existing = fs.readFileSync(filePath, "utf8");
+    const start = existing.indexOf(RULES_START_MARKER);
+    const end = existing.indexOf(RULES_END_MARKER);
+    if (start !== -1 && end !== -1 && end > start) {
+      const afterEnd = end + RULES_END_MARKER.length;
+      next = `${existing.slice(0, start)}${block}${existing.slice(afterEnd)}`;
+      mode = "update";
+    } else {
+      const trimmed = existing.trimEnd();
+      next = trimmed.length > 0 ? `${trimmed}\n\n${block}\n` : `${block}\n`;
+      mode = "append";
+    }
+  } else {
+    next = `${block}\n`;
+  }
+
+  if (!dryRun) {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, next, "utf8");
+  }
+  return mode;
+}
+
+function removeManagedBlock(filePath) {
+  if (!fs.existsSync(filePath)) return null;
+  const existing = fs.readFileSync(filePath, "utf8");
+  const start = existing.indexOf(RULES_START_MARKER);
+  const end = existing.indexOf(RULES_END_MARKER);
+  if (start === -1 || end === -1 || end <= start) return null;
+
+  const before = existing.slice(0, start).replace(/[ \t]+\n*$/, "").trimEnd();
+  const after = existing.slice(end + RULES_END_MARKER.length).replace(/^\r?\n+/, "");
+  const combined =
+    before.length > 0 && after.length > 0
+      ? `${before}\n\n${after}`
+      : before.length > 0
+        ? `${before}\n`
+        : after;
+
+  if (combined.trim().length === 0) {
+    fs.unlinkSync(filePath);
+    return "deleted";
+  }
+  fs.writeFileSync(filePath, combined, "utf8");
+  return "stripped";
+}
 
 function readJsonOrNull(filePath) {
   try {
@@ -33,8 +119,10 @@ function writeJsonAtomic(filePath, value) {
 
 export function installToT3({
   t3Home,
+  homeDir,
   installWorkflows = false,
   installMcp = true,
+  installRules = false,
   budgetProfile = "pro_balanced",
   locale = "en",
   dryRun = false,
@@ -144,6 +232,15 @@ export function installToT3({
     }
   }
 
+  const ruleFiles = [];
+  if (installRules) {
+    for (const target of getGlobalRuleTargets(homeDir)) {
+      const mode = upsertManagedBlock(target.path, GLOBAL_RULES_CONTENT, { dryRun });
+      ruleFiles.push({ label: target.label, path: target.path, mode });
+      actions.push(`${mode === "create" ? "Create" : mode === "update" ? "Update" : "Append"} global rule block in ${target.path}`);
+    }
+  }
+
   return {
     ok: true,
     dryRun,
@@ -155,11 +252,13 @@ export function installToT3({
     configCreated: createConfig && !dryRun,
     mcpInstalled: installMcp,
     workflowsInstalled: installWorkflows,
+    rulesInstalled: installRules,
+    ruleFiles,
     actions,
   };
 }
 
-export function uninstallFromT3({ t3Home, removeWorkflows = false } = {}) {
+export function uninstallFromT3({ t3Home, homeDir, removeWorkflows = false, removeRules = false } = {}) {
   const home = resolveT3Home(t3Home);
   const settingsPath = path.join(home, "userdata", "settings.json");
   const workflowsDir = path.join(home, "workflows");
@@ -202,10 +301,19 @@ export function uninstallFromT3({ t3Home, removeWorkflows = false } = {}) {
     }
   }
 
+  if (removeRules) {
+    for (const target of getGlobalRuleTargets(homeDir)) {
+      const outcome = removeManagedBlock(target.path);
+      if (outcome) {
+        actions.push(`${outcome === "deleted" ? "Deleted" : "Removed managed block from"} ${target.path}`);
+      }
+    }
+  }
+
   return { ok: true, t3Home: home, actions };
 }
 
-export function runDoctor({ t3Home } = {}) {
+export function runDoctor({ t3Home, homeDir } = {}) {
   const home = resolveT3Home(t3Home);
   const checks = [];
 
@@ -254,6 +362,17 @@ export function runDoctor({ t3Home } = {}) {
     name: "workflows",
     ok: true,
     detail: `workflowsEnabled=${Boolean(settings?.workflowsEnabled)}, installed=[${installedWorkflows.join(", ")}]`,
+  });
+
+  const ruleTargets = getGlobalRuleTargets(homeDir);
+  const installedRules = ruleTargets.filter((t) => hasManagedBlock(t.path)).map((t) => t.label);
+  checks.push({
+    name: "global-rules",
+    ok: true,
+    detail:
+      installedRules.length > 0
+        ? `${installedRules.length}/${ruleTargets.length} installed (${installedRules.join(", ")})`
+        : `0/${ruleTargets.length} installed (run: t3-route init --rules)`,
   });
 
   const configPath = path.join(home, "smart-router.config.json");

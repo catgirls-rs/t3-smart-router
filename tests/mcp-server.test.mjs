@@ -146,6 +146,12 @@ test("MCP server works E2E with newline-delimited JSON-RPC", async () => {
     assert.equal(res.stderr, "");
     assert.equal(res.messages.length, 6);
 
+    const init = res.messages.find((m) => m.id === 1).result;
+    assert.equal(init.serverInfo.version, "0.1.1");
+    assert.equal(typeof init.instructions, "string");
+    assert.ok(init.instructions.includes("route_recommend"));
+    assert.ok(init.instructions.includes("delegateTarget"));
+
     const tools = res.messages.find((m) => m.id === 2).result.tools.map((t) => t.name);
     assert.deepEqual(tools, ["route_recommend", "quota_status", "route_record_outcome", "model_radar_check"]);
 

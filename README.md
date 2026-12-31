@@ -22,8 +22,10 @@ T3 Code's native fallback only switches from your default model to a fallback on
 ```bash
 git clone https://github.com/catgirls-rs/t3-smart-router.git
 cd t3-smart-router
-node ./bin/t3-route.mjs init --workflows
+node ./bin/t3-route.mjs init --workflows --rules
 ```
+
+Passing `--rules` adds a small, marker-fenced auto-routing block to `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, and `~/.gemini/GEMINI.md` (scoped to activate only when `t3-smart-router` MCP tools are available in the session), while the MCP server also advertises routing guidance via `initialize.instructions`. Together, your orchestrator automatically calls `route_recommend` -> `delegate_task` without needing manual prompt reminders.
 
 Check your setup (read-only):
 
@@ -55,8 +57,8 @@ t3-route status [--t3-home <path>] [--json]
 t3-route recommend "<task>" [--role planner|implementer|auditor|quick] [--type auto|...] [--profile pro_balanced|pro_saver|max_plan|max_quality|api_budget] [--exclude-lab <lab>] [--json]
 t3-route radar [--t3-home <path>] [--json]
 t3-route doctor [--t3-home <path>] [--json]
-t3-route init [--workflows] [--no-mcp] [--profile <profile>] [--locale en|es] [--dry-run]
-t3-route uninstall [--workflows] [--t3-home <path>]
+t3-route init [--workflows] [--rules] [--no-mcp] [--profile <profile>] [--locale en|es] [--dry-run]
+t3-route uninstall [--workflows] [--rules] [--t3-home <path>]
 ```
 
 ## 5 Budget Profiles
