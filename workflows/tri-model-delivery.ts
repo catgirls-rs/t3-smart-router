@@ -1,11 +1,14 @@
 import {
+  auditTierLimits,
   buildRoutingPlan,
+  evaluateVerificationPolicy,
   recordTelemetry,
   rankModelsForUseCase,
   readBenchmarks,
   readLiveProviderState,
   readTelemetry,
   readUserConfig,
+  resolveVerificationPolicy,
 } from "../src/router-engine.mjs";
 
 const { workflow, step, agent, ask, stop, title, tags } = T3;
@@ -51,6 +54,39 @@ const PoolEntrySchema = Schema.Struct({
   paceDelta: Schema.NullOr(Schema.Number),
 });
 
+const VerificationSummarySchema = Schema.Struct({
+  decision: Schema.Literals(["skip", "self_check", "cross_family_light", "cross_family_full"]),
+  shouldAudit: Schema.Boolean,
+  confirmRequired: Schema.Boolean,
+  auditTier: Schema.NullOr(Schema.Literals(["light", "full"])),
+  policyMode: Schema.String,
+  riskLevel: Schema.String,
+  scope: Schema.String,
+  interactive: Schema.Boolean,
+  hasAutomatedChecks: Schema.Boolean,
+  explicitAudit: Schema.Boolean,
+  implementerConfidence: Schema.Number,
+  highConfidence: Schema.Boolean,
+  auditorPoolStressed: Schema.Boolean,
+  downgradedByStress: Schema.Boolean,
+  estimatedAuditBurn: Schema.NullOr(Schema.Number),
+  recommendedAuditor: Schema.NullOr(
+    Schema.Struct({
+      providerInstanceId: Schema.String,
+      model: Schema.String,
+      label: Schema.String,
+      lab: Schema.String,
+      pool: Schema.String,
+      effort: Schema.String,
+      turnBurn: Schema.Number,
+      effectiveBenchmarkScore: Schema.Number,
+      reason: Schema.String,
+    }),
+  ),
+  confirmPrompt: Schema.NullOr(Schema.String),
+  reasons: Schema.Array(Schema.String),
+});
+
 const QuotaPlanSchema = Schema.Struct({
   checkedAt: Schema.String,
   budgetProfile: Schema.String,
@@ -64,6 +100,7 @@ const QuotaPlanSchema = Schema.Struct({
   implementer: Schema.Array(CandidateSchema),
   auditor: Schema.Array(CandidateSchema),
   quick: Schema.Array(CandidateSchema),
+  verification: VerificationSummarySchema,
 });
 
 const AuditVerdictSchema = Schema.Struct({
@@ -97,11 +134,24 @@ const PayloadSchema = Schema.Struct({
     Schema.Literals(["pro_balanced", "pro_saver", "max_plan", "max_quality", "api_budget"]),
   ),
   confirmPlan: Schema.optional(Schema.Boolean),
+  verification: Schema.optional(Schema.Literals(["auto", "smart_confirm", "smart", "off", "always"])),
+  scope: Schema.optional(Schema.Literals(["auto", "small", "medium", "large"])),
+  risk: Schema.optional(Schema.Literals(["auto", "low", "medium", "high", "critical"])),
+  interactive: Schema.optional(Schema.Boolean),
 });
 
+// delegateTarget is for delegate_task callers; its free-form options are not part of the step schema.
+function serializeVerification(verification) {
+  if (!verification.recommendedAuditor) return verification;
+  const { delegateTarget: _delegateTarget, ...recommendedAuditor } = verification.recommendedAuditor;
+  return { ...verification, recommendedAuditor };
+}
+
 function serializePlan(plan) {
+  const { auditorLight: _auditorLight, ...rest } = plan;
   return {
-    ...plan,
+    ...rest,
+    verification: serializeVerification(plan.verification),
     pools: Object.entries(plan.pools).map(([name, pool]) => ({
       name,
       hasUsageLimits: pool.hasUsageLimits !== false,
@@ -148,34 +198,118 @@ const ANTI_SYCOPHANCY_RULES = [
   "Report each finding with severity (critical/high/medium/low), exact file:line, root cause, and reproduction/evidence.",
 ].join("\n");
 
-function getCrossFamilyAuditors(implLab, budgetProfile) {
+const DIFF_SCOPED_AUDIT_RULES = [
+  "LIGHT DIFF-SCOPED AUDIT MODE. Spend as few tokens as possible.",
+  "Inspect ONLY `git diff` and the files it touches. Do not explore the rest of the repository.",
+  "Report only real bugs, regressions, missed requirements, or security issues introduced by the diff. Skip style and praise.",
+  "Do not re-run full test suites; run a targeted check only when needed to confirm a finding.",
+  "Report each finding with severity (critical/high/medium/low), exact file:line, and evidence.",
+].join("\n");
+
+function auditRulesFor(auditTier) {
+  return auditTier === "full" ? ANTI_SYCOPHANCY_RULES : DIFF_SCOPED_AUDIT_RULES;
+}
+
+function getCrossFamilyAuditors(implLab, budgetProfile, auditTier = "light", preferred = null) {
   const config = readUserConfig();
   const benchmarks = readBenchmarks({ configOverride: config });
   const telemetry = readTelemetry();
   const liveState = readLiveProviderState({ configOverride: config });
-  const distinctLabs = Array.from(
-    new Set(liveState.catalog.map((e) => benchmarks.models?.[e.model]?.lab).filter(Boolean)),
+  const policy = resolveVerificationPolicy(benchmarks, config);
+  const rank = (excludeLabs) =>
+    rankModelsForUseCase({
+      useCase: "debugging_audit",
+      role: "auditor",
+      liveState,
+      benchmarks,
+      telemetry,
+      config,
+      excludeLabs,
+      budgetProfile: budgetProfile || config.budgetProfile || "pro_balanced",
+      ...auditTierLimits(policy, auditTier),
+    }).ranked;
+
+  const crossFamily = implLab ? rank([implLab]) : [];
+  const ranked = crossFamily.length > 0 ? crossFamily : rank([]);
+  // Start with the auditor the policy recommended (and the user may have confirmed).
+  const isPreferred = (c) =>
+    c.instanceId === preferred?.providerInstanceId && c.model === preferred?.model;
+  return [...ranked.filter(isPreferred), ...ranked.filter((c) => !isPreferred(c))].slice(0, 6);
+}
+
+function evaluateVerification({ input, quotaPlan, mode, role, implUseCase, implementer, verificationMode }) {
+  const config = readUserConfig();
+  const benchmarks = readBenchmarks({ configOverride: config });
+  const verification = serializeVerification(
+    evaluateVerificationPolicy({
+      task: input.task,
+      mode,
+      role,
+      detectedTaskType: quotaPlan.detectedTaskType,
+      implUseCase,
+      implementer,
+      floor: benchmarks.roleFloors?.[implUseCase] ?? 75,
+      liveState: readLiveProviderState({ configOverride: config }),
+      benchmarks,
+      telemetry: readTelemetry(),
+      config,
+      budgetProfile: quotaPlan.budgetProfile,
+      scope: input.scope,
+      risk: input.risk,
+      interactive: input.interactive,
+      verificationMode,
+    }),
   );
-  const otherLabs = implLab ? distinctLabs.filter((l) => l !== implLab) : [];
-  return rankModelsForUseCase({
-    useCase: "debugging_audit",
-    liveState,
-    benchmarks,
-    telemetry,
-    config,
-    diversityBonusLabs: otherLabs,
-    budgetProfile: budgetProfile || config.budgetProfile || "pro_balanced",
-  }).ranked.slice(0, 6);
+  if (verificationMode !== "off" || !verification.shouldAudit) return verification;
+
+  // The policy lets audit wording in the task override "off". Here "off" is the user's own choice
+  // for this run (payload or plan approval), so it wins.
+  return {
+    ...verification,
+    decision: "self_check",
+    shouldAudit: false,
+    confirmRequired: false,
+    auditTier: null,
+    estimatedAuditBurn: null,
+    recommendedAuditor: null,
+    confirmPrompt: null,
+    reasons: ["Cross-family audit declined for this run."],
+  };
+}
+
+function describeAuditChoice(tier, verification) {
+  const auditor = verification.recommendedAuditor;
+  const what =
+    tier === "light"
+      ? "Light audit: diff-only, effort capped low (minimal quota)"
+      : "Full audit: deep adversarial review (higher quota)";
+  return tier === verification.auditTier && auditor
+    ? `${what} — recommended: ${auditor.label} @ ${auditor.effort} (~${auditor.turnBurn}x burn)`
+    : what;
+}
+
+function verificationAskData(verification) {
+  const auditor = verification.recommendedAuditor;
+  return {
+    recommendation: verification.confirmPrompt ?? verification.decision,
+    reasons: verification.reasons,
+    riskLevel: verification.riskLevel,
+    scope: verification.scope,
+    recommendedAuditor: auditor ? `${auditor.label} @ ${auditor.effort} (${auditor.pool})` : "none",
+    estimatedAuditBurn: verification.estimatedAuditBurn,
+  };
 }
 
 workflow(
   "tri-model-delivery",
-  { version: 1, payload: PayloadSchema },
+  { version: 2, payload: PayloadSchema },
   Effect.fn(function* (input) {
     const mode = input.mode ?? "full";
     const budgetProfile = input.budgetProfile;
     const requestedTaskType = input.taskType ?? "auto";
     const shouldConfirmPlan = input.confirmPlan ?? mode === "full";
+    const verificationMode =
+      input.verification && input.verification !== "auto" ? input.verification : null;
     const shortTask = input.task.replace(/\s+/g, " ").trim().slice(0, 72);
 
     const quotaPlan = yield* step(
@@ -188,6 +322,11 @@ workflow(
             taskType: requestedTaskType,
             mode,
             budgetProfile,
+            role: mode === "quick" ? "quick" : "implementer",
+            scope: input.scope,
+            risk: input.risk,
+            interactive: input.interactive,
+            verificationMode,
           }),
         ),
       ),
@@ -269,27 +408,70 @@ workflow(
         ].join("\n"),
       });
 
-      const auditors = yield* step(
-        "pick-cross-family-auditor-quick",
-        { returns: Schema.Array(CandidateSchema) },
-        Effect.sync(() => getCrossFamilyAuditors(execRun.chosen.lab, quotaPlan.budgetProfile)),
+      const verification = yield* step(
+        "evaluate-verification-quick",
+        { returns: VerificationSummarySchema },
+        Effect.sync(() =>
+          evaluateVerification({
+            input,
+            quotaPlan,
+            mode,
+            role: "quick",
+            implUseCase: "fast_iteration",
+            implementer: execRun.chosen,
+            verificationMode,
+          }),
+        ),
       );
 
-      const auditRun = yield* runWithFallback("quick-audit", auditors, {
-        project: input.project,
-        title: `Quick audit: ${shortTask}`,
-        interactionMode: "plan",
-        returns: AuditVerdictSchema,
-        brief: [
-          ANTI_SYCOPHANCY_RULES,
-          "",
-          `Original task: ${input.task}`,
-          `Implementer summary (${execRun.chosen.label}):`,
-          execRun.value,
-          "",
-          "Return { needsFixes, blockingIssues, summary }.",
-        ].join("\n"),
-      });
+      let runAudit = verification.shouldAudit;
+      if (verification.confirmRequired) {
+        const decision = yield* ask("confirm-quick-audit", {
+          title: "Spend quota on a cross-family audit?",
+          data: verificationAskData(verification),
+          choices: [
+            {
+              value: "run_audit",
+              description: describeAuditChoice(verification.auditTier, verification),
+            },
+            { value: "skip_audit", description: "Finish without a cross-family audit (save quota)" },
+          ],
+        });
+        runAudit = decision.choice === "run_audit";
+      }
+
+      let auditRun = null;
+      if (runAudit) {
+        const auditTier = verification.auditTier ?? "light";
+        const auditors = yield* step(
+          "pick-cross-family-auditor-quick",
+          { returns: Schema.Array(CandidateSchema) },
+          Effect.sync(() =>
+            getCrossFamilyAuditors(
+              execRun.chosen.lab,
+              quotaPlan.budgetProfile,
+              auditTier,
+              verification.recommendedAuditor,
+            ),
+          ),
+        );
+
+        auditRun = yield* runWithFallback("quick-audit", auditors, {
+          project: input.project,
+          title: `Quick audit (${auditTier}): ${shortTask}`,
+          interactionMode: "plan",
+          returns: AuditVerdictSchema,
+          brief: [
+            auditRulesFor(auditTier),
+            "",
+            `Original task: ${input.task}`,
+            `Implementer summary (${execRun.chosen.label}):`,
+            execRun.value,
+            "",
+            "Return { needsFixes, blockingIssues, summary }.",
+          ].join("\n"),
+        });
+      }
 
       yield* step(
         "record-telemetry-quick",
@@ -301,7 +483,7 @@ workflow(
             useCase: "fast_iteration",
             role: "quick",
             success: true,
-            auditClean: !auditRun.value.needsFixes,
+            ...(auditRun ? { auditClean: !auditRun.value.needsFixes } : {}),
             reason: execRun.chosen.reason,
           });
           return { recorded: res.recorded, modelKey: res.modelKey, useCase: res.useCase };
@@ -309,7 +491,7 @@ workflow(
       );
 
       let fixSummary = "";
-      if (auditRun.value.needsFixes) {
+      if (auditRun?.value.needsFixes) {
         const fixRun = yield* agent.try("quick-fix", {
           thread: execRun.thread,
           brief: [
@@ -328,9 +510,10 @@ workflow(
         detectedTaskType: quotaPlan.detectedTaskType,
         newModelsDetected: quotaPlan.newModelsDetected,
         quotas: quotaPlan.pools,
-        modelsUsed: { implementer: execRun.chosen, auditor: auditRun.chosen },
+        modelsUsed: { implementer: execRun.chosen, auditor: auditRun?.chosen ?? null },
         implementation: execRun.value,
-        audit: auditRun.value,
+        verification,
+        audit: auditRun?.value ?? null,
         fixSummary,
       };
     }
@@ -355,7 +538,11 @@ workflow(
 
     let currentPlan = planRun.value;
     let approved = !shouldConfirmPlan;
+    let approvalAuditMode = null;
     const nextImpl = quotaPlan.implementer[0];
+    const nextImplText = nextImpl
+      ? `${nextImpl.label} @ ${nextImpl.effort} (burn=${nextImpl.turnBurn}x)`
+      : "best available model";
 
     for (let round = 0; shouldConfirmPlan && !approved && round < 3; round += 1) {
       const decision = yield* ask(`approve-plan-${round}`, {
@@ -368,13 +555,28 @@ workflow(
             ? `${nextImpl.label} @ ${nextImpl.effort} (burn=${nextImpl.turnBurn}x | ${nextImpl.reason})`
             : "auto",
           newModelsDetected: quotaPlan.newModelsDetected,
+          verificationPreview: {
+            decision: quotaPlan.verification.decision,
+            riskLevel: quotaPlan.verification.riskLevel,
+            scope: quotaPlan.verification.scope,
+            estimatedAuditBurn: quotaPlan.verification.estimatedAuditBurn,
+            reasons: quotaPlan.verification.reasons,
+          },
           planPreview: currentPlan.slice(0, 1200),
           round: round + 1,
         },
         choices: [
           {
             value: "approve",
-            description: `Implement with ${nextImpl ? `${nextImpl.label} @ ${nextImpl.effort} (burn=${nextImpl.turnBurn}x)` : "best available model"}`,
+            description: `Implement with ${nextImplText} and follow the smart verification policy`,
+          },
+          {
+            value: "approve_no_audit",
+            description: `Implement with ${nextImplText} without a cross-family audit (save quota)`,
+          },
+          {
+            value: "approve_with_audit",
+            description: `Implement with ${nextImplText} and run a cross-family audit automatically`,
           },
           {
             value: "revise",
@@ -392,7 +594,9 @@ workflow(
         return yield* stop("Cancelled by user after reviewing the plan.");
       }
 
-      if (decision.choice === "approve") {
+      if (["approve", "approve_no_audit", "approve_with_audit"].includes(decision.choice)) {
+        if (decision.choice === "approve_no_audit") approvalAuditMode = "off";
+        if (decision.choice === "approve_with_audit") approvalAuditMode = "always";
         approved = true;
         break;
       }
@@ -431,30 +635,79 @@ workflow(
       ].join("\n"),
     });
 
-    const auditors = yield* step(
-      "pick-cross-family-auditor",
-      { returns: Schema.Array(CandidateSchema) },
-      Effect.sync(() => getCrossFamilyAuditors(implRun.chosen.lab, quotaPlan.budgetProfile)),
+    const verification = yield* step(
+      "evaluate-verification",
+      { returns: VerificationSummarySchema },
+      Effect.sync(() =>
+        evaluateVerification({
+          input,
+          quotaPlan,
+          mode,
+          role: "implementer",
+          implUseCase: quotaPlan.implUseCase,
+          implementer: implRun.chosen,
+          verificationMode: approvalAuditMode ?? verificationMode,
+        }),
+      ),
     );
 
-    const auditRun = yield* runWithFallback("audit-adversarial", auditors, {
-      project: input.project,
-      title: `Audit: ${shortTask}`,
-      interactionMode: "plan",
-      returns: AuditVerdictSchema,
-      brief: [
-        ANTI_SYCOPHANCY_RULES,
-        "",
-        `Original task: ${input.task}`,
-        "Approved plan:",
-        currentPlan,
-        "",
-        `Implementer report (${implRun.chosen.label}):`,
-        implRun.value,
-        "",
-        "Inspect git diff and modified files. Return { needsFixes, blockingIssues, summary }.",
-      ].join("\n"),
-    });
+    let selectedAuditTier = verification.shouldAudit ? (verification.auditTier ?? "light") : null;
+    let auditSkipReason = verification.shouldAudit ? "" : verification.reasons.join(" ");
+    if (verification.confirmRequired) {
+      const tiers = selectedAuditTier === "full" ? ["full", "light"] : ["light", "full"];
+      const decision = yield* ask("confirm-audit", {
+        title: "Spend quota on a cross-family audit?",
+        data: verificationAskData(verification),
+        choices: [
+          ...tiers.map((tier) => ({
+            value: `run_${tier}_audit`,
+            description: describeAuditChoice(tier, verification),
+          })),
+          { value: "skip_audit", description: "Finish without a cross-family audit (save quota)" },
+        ],
+      });
+      if (decision.choice === "run_light_audit") selectedAuditTier = "light";
+      else if (decision.choice === "run_full_audit") selectedAuditTier = "full";
+      else {
+        selectedAuditTier = null;
+        auditSkipReason = "Skipped by user at confirmation.";
+      }
+    }
+
+    let auditRun = null;
+    if (selectedAuditTier) {
+      const auditors = yield* step(
+        "pick-cross-family-auditor",
+        { returns: Schema.Array(CandidateSchema) },
+        Effect.sync(() =>
+          getCrossFamilyAuditors(
+            implRun.chosen.lab,
+            quotaPlan.budgetProfile,
+            selectedAuditTier,
+            verification.recommendedAuditor,
+          ),
+        ),
+      );
+
+      auditRun = yield* runWithFallback("audit-adversarial", auditors, {
+        project: input.project,
+        title: `Audit (${selectedAuditTier}): ${shortTask}`,
+        interactionMode: "plan",
+        returns: AuditVerdictSchema,
+        brief: [
+          auditRulesFor(selectedAuditTier),
+          "",
+          `Original task: ${input.task}`,
+          "Approved plan:",
+          currentPlan,
+          "",
+          `Implementer report (${implRun.chosen.label}):`,
+          implRun.value,
+          "",
+          "Inspect git diff and modified files. Return { needsFixes, blockingIssues, summary }.",
+        ].join("\n"),
+      });
+    }
 
     yield* step(
       "record-telemetry-impl",
@@ -466,7 +719,7 @@ workflow(
           useCase: quotaPlan.implUseCase,
           role: "implementer",
           success: true,
-          auditClean: !auditRun.value.needsFixes,
+          ...(auditRun ? { auditClean: !auditRun.value.needsFixes } : {}),
           reason: implRun.chosen.reason,
         });
         return { recorded: res.recorded, modelKey: res.modelKey, useCase: res.useCase };
@@ -474,11 +727,11 @@ workflow(
     );
 
     let fixSummary = "";
-    if (auditRun.value.needsFixes) {
+    if (auditRun?.value.needsFixes) {
       const fixRun = yield* agent.try("fix-blocking-issues", {
         thread: implRun.thread,
         brief: [
-          "The adversarial audit found blocking issues. Fix root causes cleanly, re-run verification commands, and report real evidence:",
+          "The cross-family audit found blocking issues. Fix root causes cleanly, re-run verification commands, and report real evidence:",
           auditRun.value.blockingIssues,
         ].join("\n\n"),
       });
@@ -488,20 +741,29 @@ workflow(
           : `Could not complete fix-blocking-issues: ${fixRun.reason}`;
     }
 
+    const auditSection = auditRun
+      ? [
+          `Auditor (${auditRun.chosen.label} @ ${auditRun.chosen.effort}, tier=${selectedAuditTier}, burn=${auditRun.chosen.turnBurn}x, cross-family=${auditRun.chosen.lab !== implRun.chosen.lab}) — needsFixes=${auditRun.value.needsFixes}:`,
+          auditRun.value.summary,
+          auditRun.value.blockingIssues ? `Blocking issues:\n${auditRun.value.blockingIssues}` : "",
+        ]
+      : [
+          `Cross-family audit: not run (${verification.decision}). Reason: ${auditSkipReason}`,
+          "State plainly that no independent audit was performed.",
+        ];
+
     const closingRun = yield* agent.try("closing-summary", {
       thread: planRun.thread,
       brief: [
         "Close the delivery with a concise, factual summary (no filler).",
-        "Do not edit files. Summarize what shipped, what the audit found, verification results, and next steps.",
+        "Do not edit files. Summarize what shipped, what the audit found (or why it was skipped), verification results, and next steps.",
         "",
         `Profile: ${quotaPlan.budgetProfile} | Task type: ${quotaPlan.detectedTaskType}`,
         `Planner: ${planRun.chosen.label} @ ${planRun.chosen.effort} (burn=${planRun.chosen.turnBurn}x | ${planRun.chosen.reason})`,
         `Implementer: ${implRun.chosen.label} @ ${implRun.chosen.effort} (burn=${implRun.chosen.turnBurn}x | ${implRun.chosen.reason})`,
         implRun.value,
         "",
-        `Auditor (${auditRun.chosen.label} @ ${auditRun.chosen.effort}, burn=${auditRun.chosen.turnBurn}x, cross-family=${auditRun.chosen.lab !== implRun.chosen.lab}) — needsFixes=${auditRun.value.needsFixes}:`,
-        auditRun.value.summary,
-        auditRun.value.blockingIssues ? `Blocking issues:\n${auditRun.value.blockingIssues}` : "",
+        ...auditSection,
         fixSummary ? `Fixes applied:\n${fixSummary}` : "",
       ]
         .filter(Boolean)
@@ -516,9 +778,10 @@ workflow(
       modelsUsed: {
         planner: planRun.chosen,
         implementer: implRun.chosen,
-        auditor: auditRun.chosen,
+        auditor: auditRun?.chosen ?? null,
       },
-      audit: auditRun.value,
+      verification,
+      audit: auditRun?.value ?? null,
       fixSummary,
       closing:
         closingRun.outcome === "done"

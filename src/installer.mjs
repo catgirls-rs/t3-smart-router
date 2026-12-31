@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   BUDGET_PROFILES,
+  DEFAULT_VERIFICATION_POLICY,
   readBenchmarks,
   readLiveProviderState,
   readUserConfig,
@@ -28,7 +29,8 @@ export const GLOBAL_RULES_CONTENT = [
   "- For any non-trivial request (coding, solving workshops/exercises, debugging, UI, architecture, refactors, or short prompts with attached files like \"solve this\") — even when the user does NOT explicitly ask to delegate — briefly inspect any attached files first to determine the domain, then call `route_recommend` with a concrete `task` description and `role` (`planner`, `implementer`, `auditor`, or `quick`). Skip only for trivial greetings or 1-line factual questions.",
   "- Whenever `route_recommend` picks a better-suited model or less-used quota pool and `delegate_task` is available, proactively delegate execution via `delegate_task`, passing the returned `delegateTarget` (`providerInstanceId`, `model`, `options`) directly into `delegate_task.target` with full context and attached file paths.",
   "- Before every `delegate_task`, call `route_recommend` first and pass its returned `delegateTarget` into `delegate_task.target`.",
-  "- For code reviews, verifications, or audits after an implementation/solution, call `route_recommend` with `role: \"auditor\"` and `excludeLab` set to the implementer's lab so audits are cross-family.",
+  "- Smart verification: follow the `verification` verdict from `route_recommend`. `skip` / `self_check` = do NOT spawn a cross-family audit (rely on local checks or live user feedback). `shouldAudit` with `confirmRequired` = briefly ask the user (cite `verification.confirmPrompt`) before spending audit quota; without `confirmRequired`, run it directly.",
+  "- To run an audit, use `verification.recommendedAuditor.delegateTarget`, or call `route_recommend` with `role: \"auditor\"`, `excludeLab` set to the implementer's lab, and `auditTier`: `light` (inspect only the diff, effort capped at `medium`) or `full` (deep audit, effort capped at `high`). Never audit an audit.",
   "- Call `quota_status` before planning parallel work or whenever checking 5h/weekly headroom across pools.",
   "- Never switch models mid-thread (preserves prompt caching); route per phase or delegated subtask instead.",
   "- For large multi-phase features or full audits, prefer the `tri-model-delivery` durable workflow when available.",
@@ -223,6 +225,7 @@ export function installToT3({
           debugging_audit: 80,
           fast_iteration: 70,
         },
+        verification: { ...DEFAULT_VERIFICATION_POLICY },
         staleAfterDays: 7,
       };
       writeJsonAtomic(configPath, defaultConfig);
@@ -381,12 +384,13 @@ export function runDoctor({ t3Home, homeDir } = {}) {
   const configExists = fs.existsSync(configPath);
   const config = readUserConfig({ t3Home: home });
   const forcedCount = Object.keys(config.forcedEfforts ?? {}).length;
+  const verificationDetail = `verification=${config.verification?.mode ?? "smart_confirm"}`;
   checks.push({
     name: "user-config",
     ok: true,
     detail: configExists
-      ? `profile=${config.budgetProfile ?? "pro_balanced"}, forcedEfforts=${forcedCount}, disabledModels=${config.disabledModels.length}`
-      : `Using built-in defaults (no ${configPath} yet)`,
+      ? `profile=${config.budgetProfile ?? "pro_balanced"}, forcedEfforts=${forcedCount}, disabledModels=${config.disabledModels.length}, ${verificationDetail}`
+      : `Using built-in defaults (no ${configPath} yet), ${verificationDetail}`,
   });
 
   const benchmarks = readBenchmarks({ t3Home: home });

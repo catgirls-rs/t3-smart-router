@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { installToT3, runDoctor, uninstallFromT3 } from "../src/installer.mjs";
 import {
+  AUDIT_TIERS,
+  auditTierLimits,
   BUDGET_PROFILES,
   buildRoutingPlan,
   computeQuotaAdjustment,
@@ -9,10 +11,16 @@ import {
   readLiveProviderState,
   readTelemetry,
   readUserConfig,
+  resolveAuditTier,
+  resolveVerificationPolicy,
+  RISK_LEVELS,
   scanModelRadar,
+  SCOPE_LEVELS,
+  toDelegateTarget,
+  VERIFICATION_MODES,
 } from "../src/router-engine.mjs";
 
-const VERSION = "0.1.2";
+const VERSION = "0.2.0";
 const args = process.argv.slice(2);
 const cmd = args[0] ?? "--help";
 
@@ -22,31 +30,57 @@ function getFlag(name, fallback = null) {
   return args[idx + 1];
 }
 
+function getChoiceFlag(name, choices) {
+  if (!args.includes(name)) return "auto";
+  const value = getFlag(name);
+  if (value !== "auto" && !choices.includes(value)) {
+    console.error(`Invalid ${name} value: ${value ?? "(missing)"}. Expected: auto|${choices.join("|")}`);
+    process.exit(1);
+  }
+  return value;
+}
+
+function getFilesFlag() {
+  if (!args.includes("--files")) return null;
+  const raw = getFlag("--files");
+  if (!/^\d+$/.test(raw ?? "")) {
+    console.error(`Invalid --files value: ${raw ?? "(missing)"}. Expected a non-negative integer.`);
+    process.exit(1);
+  }
+  return Number(raw);
+}
+
 const asJson = args.includes("--json");
 const t3Home = getFlag("--t3-home", undefined);
-
-function toDelegateTarget(c) {
-  const opts = {};
-  for (const o of c.options ?? []) opts[o.id] = o.value;
-  return {
-    providerInstanceId: c.instanceId,
-    model: c.model,
-    ...(Object.keys(opts).length > 0 ? { options: opts } : {}),
-  };
-}
 
 function showHelp() {
   console.log(`t3-smart-router v${VERSION}
 
 Usage:
   t3-route status [--t3-home <path>] [--json]
-  t3-route recommend "<task>" [--role planner|implementer|auditor|quick] [--type auto|...] [--profile ${BUDGET_PROFILES.join("|")}] [--exclude-lab <lab>] [--t3-home <path>] [--json]
+  t3-route recommend "<task>" [--role planner|implementer|auditor|quick] [--type auto|...] [--profile ${BUDGET_PROFILES.join("|")}] [--exclude-lab <lab>] [verification flags] [--t3-home <path>] [--json]
   t3-route radar [--t3-home <path>] [--json]
   t3-route doctor [--t3-home <path>] [--json]
   t3-route init [--workflows] [--rules] [--no-mcp] [--profile <profile>] [--locale en|es] [--dry-run] [--t3-home <path>] [--json]
   t3-route uninstall [--workflows] [--rules] [--t3-home <path>] [--json]
   t3-route --version
-  t3-route --help`);
+  t3-route --help
+
+Verification flags (recommend):
+  --scope <auto|${SCOPE_LEVELS.join("|")}>
+      Change size (default: inferred)
+  --risk <auto|${RISK_LEVELS.join("|")}>
+      Risk level (default: inferred)
+  --interactive
+      User is iterating live
+  --checks-pass
+      Automated tests/checks pass
+  --files <n>
+      Number of files changed (infers scope)
+  --verify <auto|${VERIFICATION_MODES.join("|")}>
+      Verification mode override
+  --audit-tier <auto|${AUDIT_TIERS.join("|")}>
+      With --role auditor: light = diff-only (<= medium), full = deep (<= high)`);
 }
 
 if (cmd === "--help" || cmd === "-h" || cmd === "help") {
@@ -172,8 +206,30 @@ if (cmd === "recommend") {
   const budgetProfile = getFlag("--profile", config.budgetProfile ?? "pro_balanced");
   const excludeLab = getFlag("--exclude-lab", null);
 
-  const plan = buildRoutingPlan({ t3Home, task, taskType, budgetProfile, configOverride: config });
-  let list = plan[role] ?? plan.implementer;
+  const plan = buildRoutingPlan({
+    t3Home,
+    task,
+    taskType,
+    budgetProfile,
+    configOverride: config,
+    role,
+    excludeLab,
+    scope: getChoiceFlag("--scope", SCOPE_LEVELS),
+    risk: getChoiceFlag("--risk", RISK_LEVELS),
+    interactive: args.includes("--interactive") ? true : null,
+    hasAutomatedChecks: args.includes("--checks-pass"),
+    filesChanged: getFilesFlag(),
+    verificationMode: getChoiceFlag("--verify", VERIFICATION_MODES),
+  });
+  const { verification } = plan;
+  const requestedAuditTier = getChoiceFlag("--audit-tier", AUDIT_TIERS);
+  const auditTier = role === "auditor" ? resolveAuditTier(requestedAuditTier, verification) : null;
+  let list =
+    auditTier === "light"
+      ? plan.auditorLight
+      : Array.isArray(plan[role])
+        ? plan[role]
+        : plan.implementer;
   if (excludeLab) {
     const benchmarks = readBenchmarks({ t3Home, configOverride: config });
     const telemetry = readTelemetry({ t3Home });
@@ -201,6 +257,7 @@ if (cmd === "recommend") {
       diversityBonusLabs: role === "auditor" ? otherLabs : [],
       preferFast: role === "quick",
       budgetProfile: plan.budgetProfile,
+      ...(auditTier ? auditTierLimits(resolveVerificationPolicy(benchmarks, config), auditTier) : {}),
     }).ranked.slice(0, 6);
   }
 
@@ -213,8 +270,10 @@ if (cmd === "recommend") {
           role,
           budgetProfile: plan.budgetProfile,
           excludeLab,
+          auditTier,
           recommended: top3[0] ? { ...top3[0], delegateTarget: toDelegateTarget(top3[0]) } : null,
           alternatives: top3.slice(1).map((c) => ({ ...c, delegateTarget: toDelegateTarget(c) })),
+          verification,
         },
         null,
         2,
@@ -222,7 +281,7 @@ if (cmd === "recommend") {
     );
   } else {
     console.log(
-      `Route | type=${plan.detectedTaskType} | role=${role} | profile=${plan.budgetProfile}${excludeLab ? ` | exclude=${excludeLab}` : ""}`,
+      `Route | type=${plan.detectedTaskType} | role=${role} | profile=${plan.budgetProfile}${excludeLab ? ` | exclude=${excludeLab}` : ""}${auditTier ? ` | audit-tier=${auditTier}` : ""}`,
     );
     top3.forEach((c, i) => {
       console.log(
@@ -230,6 +289,17 @@ if (cmd === "recommend") {
       );
       console.log(`     ${c.reason}`);
     });
+    console.log(
+      `Verification | decision=${verification.decision} | risk=${verification.riskLevel} | scope=${verification.scope} | confidence=${verification.implementerConfidence} | mode=${verification.policyMode}`,
+    );
+    console.log(`     ${verification.reasons.join(" ")}`);
+    if (verification.shouldAudit) {
+      const auditor = verification.recommendedAuditor;
+      console.log(
+        `     Auditor: ${auditor.providerInstanceId}/${auditor.model}@${auditor.effort}  burn=${auditor.turnBurn}x  target=${JSON.stringify(auditor.delegateTarget)}`,
+      );
+      if (verification.confirmRequired) console.log(`     Confirm: ${verification.confirmPrompt}`);
+    }
   }
   process.exit(0);
 }

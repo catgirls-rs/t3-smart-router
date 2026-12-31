@@ -5,11 +5,20 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   buildRoutingPlan,
+  classifyTaskRisk,
+  classifyTaskScope,
   classifyTaskType,
   computeQuotaAdjustment,
   computeTelemetryAdjustment,
+  detectExplicitAuditRequest,
+  detectInteractiveSignals,
+  evaluateVerificationPolicy,
+  rankModelsForUseCase,
+  readBenchmarks,
   readLiveProviderState,
+  readUserConfig,
   recordTelemetry,
+  resolveVerificationPolicy,
   scanModelRadar,
 } from "../src/router-engine.mjs";
 
@@ -60,6 +69,9 @@ test("classifyTaskType is bilingual EN+ES and ignores repo paths", () => {
   assert.equal(classifyTaskType("Ajuste menor rápido en textos del readme"), "fast_iteration");
   // Ensure path-like strings never sneak into classification (function accepts task only)
   assert.equal(classifyTaskType("Add REST endpoint for invoices"), "backend_coding");
+  // Spanish accents must not split "botón" into "bot" (workflows_orchestration)
+  assert.equal(classifyTaskType("Cambiar el color del botón del formulario"), "frontend_ui");
+  assert.equal(classifyTaskType("Crear bot de WhatsApp para soporte"), "workflows_orchestration");
 });
 
 test("co-draining favors underused pools over exhausted 81/60/1/0 pools", () => {
@@ -387,5 +399,280 @@ test("recordTelemetry ignores quota and infra failures for quality score", () =>
     );
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// --- Smart Adaptive Verification -------------------------------------------------------------
+
+const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
+const atMost = (effort, cap) => EFFORT_ORDER.indexOf(effort) <= EFFORT_ORDER.indexOf(cap);
+
+const VERIFY_POOL = {
+  available: true, hasUsageLimits: true, fiveHourUsed: 5, weeklyUsed: 10, usedPercent: 10,
+  fiveHourResetsAt: null, weeklyResetsAt: null, elapsedWeeklyPct: null, hoursToWeeklyReset: null, paceDelta: null,
+};
+const HIGH_CONF = { instanceId: "claudeAgent", model: "claude-opus-5-6", lab: "anthropic", effectiveBenchmarkScore: 94, meetsFloor: true, isNewProvisional: false };
+const LOW_CONF = { ...HIGH_CONF, effectiveBenchmarkScore: 82 };
+const MEDIUM_TASK = "Build the customer listing endpoint";
+
+function verifyLiveState(codexPool = {}) {
+  const efforts = ["low", "medium", "high", "xhigh", "max"];
+  return {
+    checkedAt: new Date().toISOString(),
+    pools: { claudeAgent: VERIFY_POOL, codex: { ...VERIFY_POOL, ...codexPool } },
+    catalog: [
+      { driver: "claudeAgent", instanceId: "claudeAgent", model: "claude-opus-5-6", pool: "claudeAgent", effortOptionId: "effort", allowedEfforts: efforts },
+      { driver: "codex", instanceId: "codex", model: "gpt-6.3-astra", pool: "codex", effortOptionId: "reasoningEffort", allowedEfforts: efforts },
+    ],
+  };
+}
+
+function verify(overrides = {}) {
+  const { codexPool, ...rest } = overrides;
+  return evaluateVerificationPolicy({
+    task: MEDIUM_TASK,
+    detectedTaskType: "backend_coding",
+    implementer: LOW_CONF,
+    liveState: verifyLiveState(codexPool),
+    benchmarks: readBenchmarks({ configOverride: {} }),
+    telemetry: { stats: {} },
+    ...rest,
+  });
+}
+
+test("classifyTaskRisk is bilingual with critical > high > low precedence", () => {
+  const cases = {
+    critical: ["Fix XSS in the comment form", "Corregir permisos de usuarios", "Rename the production deploy script", "Integrar pagos con Stripe", "Ejecutar migración", "Contabilidad y facturas"],
+    high: ["Fix race condition in the worker", "Crear consulta en la base de datos", "Repair XLSX formula with SI.ERROR", "Refactor the button component"],
+    low: ["Fix typo", "Cambiar color del botón", "Ajuste menor en textos", "Update README"],
+    medium: ["Build the customer listing page", "", undefined],
+  };
+  for (const [risk, tasks] of Object.entries(cases)) {
+    for (const task of tasks) assert.equal(classifyTaskRisk(task), risk, `${task}`);
+  }
+  // Whole words only
+  assert.equal(classifyTaskRisk("List blocks by author"), "medium");
+});
+
+test("classifyTaskScope honors filesChanged, bilingual patterns, prompt size, and mode", () => {
+  assert.equal(classifyTaskScope("Rewrite the platform", { filesChanged: 3 }), "small");
+  assert.equal(classifyTaskScope("typo", { filesChanged: 10 }), "medium");
+  assert.equal(classifyTaskScope("typo", { filesChanged: 11 }), "large");
+  assert.equal(classifyTaskScope("typo", { filesChanged: Number.NaN }), "small");
+  for (const t of ["Rewrite the billing module", "Rediseño de la app", "Crear desde cero un CRM", "Multi-phase rollout", "End-to-end flow"]) {
+    assert.equal(classifyTaskScope(t), "large", t);
+  }
+  for (const t of ["Tiny change", "Cambio pequeño", "Hotfix header", "Add a button", "Cambiar el color"]) {
+    assert.equal(classifyTaskScope(t), "small", t);
+  }
+  assert.equal(classifyTaskScope("Make the button full-width, minor"), "small");
+  assert.equal(classifyTaskScope("x".repeat(600)), "large");
+  assert.equal(classifyTaskScope("Do:\n1. a\n2. b\n3) c\n- d"), "large");
+  assert.equal(classifyTaskScope("Do:\n1. a\n2. b\n3. c"), "medium");
+  assert.equal(classifyTaskScope(MEDIUM_TASK), "medium");
+  assert.equal(classifyTaskScope(MEDIUM_TASK, { mode: "quick" }), "small");
+  assert.equal(classifyTaskScope(MEDIUM_TASK, { detectedTaskType: "fast_iteration" }), "small");
+});
+
+test("interactive and explicit-audit detectors are bilingual without false positives", () => {
+  for (const t of ["Iterate on the hero", "Vamos viendo el diseño", "Trabajemos tú a tú", "ajustemos el margen", "Paso a paso", "Prototype a card"]) {
+    assert.equal(detectInteractiveSignals(t), true, t);
+  }
+  for (const t of [MEDIUM_TASK, "Add delivery address", ""]) assert.equal(detectInteractiveSignals(t), false, t);
+
+  for (const t of ["Audit the repo", "Haz una auditoría del código", "Verifícalo a fondo", "Please double-check this", "Quiero una segunda opinión", "Do a code review", "Revisión profunda", "Don't forget to audit it"]) {
+    assert.equal(detectExplicitAuditRequest(t), true, t);
+  }
+  for (const t of ["Build Postgres REST API endpoint with JWT auth", "Add an audit log table", "Crear registro de auditoría", "Fix it, skip the audit", "Hazlo sin auditoría", "Don't run an audit", "Preview the page"]) {
+    assert.equal(detectExplicitAuditRequest(t), false, t);
+  }
+});
+
+test("resolveVerificationPolicy merges defaults, benchmarks, config, and override; ignores invalid values", () => {
+  assert.equal(resolveVerificationPolicy().mode, "smart_confirm");
+  const benchmarks = { defaultVerificationPolicy: { mode: "always", auditorPoolStress5h: 60 } };
+  assert.equal(resolveVerificationPolicy(benchmarks).mode, "always");
+  const merged = resolveVerificationPolicy(benchmarks, { verification: { mode: "smart", auditorPoolStressWeekly: "x", lightAuditMaxEffort: "ultra" } });
+  assert.equal(merged.mode, "smart");
+  assert.equal(merged.auditorPoolStress5h, 60);
+  assert.equal(merged.auditorPoolStressWeekly, 85);
+  assert.equal(merged.lightAuditMaxEffort, "medium");
+  assert.equal(resolveVerificationPolicy(benchmarks, {}, "off").mode, "off");
+  assert.equal(resolveVerificationPolicy(benchmarks, {}, "bogus").mode, "always");
+
+  const home = makeTempHome();
+  try {
+    const configFile = path.join(home, "smart-router.config.json");
+    fs.writeFileSync(configFile, "{}");
+    assert.deepEqual(readUserConfig({ t3Home: home }).verification, {});
+    fs.writeFileSync(configFile, JSON.stringify({ verification: { mode: "off", skipSmallScope: "no", minConfidenceToSkip: 90 } }));
+    assert.deepEqual(readUserConfig({ t3Home: home }).verification, { mode: "off", minConfidenceToSkip: 90 });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("verification skips or self-checks quick, small, interactive, high-confidence, and checked work", () => {
+  const cases = [
+    [{ mode: "quick" }, "skip"],
+    [{ role: "quick", risk: "high" }, "skip"],
+    [{ detectedTaskType: "fast_iteration" }, "skip"],
+    [{ interactive: true }, "self_check"],
+    [{ task: "Iterate on the listing", interactive: null }, "self_check"],
+    [{ scope: "small" }, "skip"],
+    [{ filesChanged: 2 }, "skip"],
+    [{ implementer: HIGH_CONF }, "self_check"],
+    [{ implementer: HIGH_CONF, hasAutomatedChecks: true }, "skip"],
+    [{ implementer: HIGH_CONF, hasAutomatedChecks: true, scope: "small", risk: "high" }, "self_check"],
+    [{ hasAutomatedChecks: true }, "skip"],
+  ];
+  for (const [overrides, decision] of cases) {
+    const v = verify(overrides);
+    const label = JSON.stringify(overrides);
+    assert.equal(v.decision, decision, label);
+    assert.equal(v.shouldAudit, false, label);
+    assert.equal(v.confirmRequired, false, label);
+    assert.equal(v.auditTier, null, label);
+    assert.equal(v.recommendedAuditor, null, label);
+    assert.equal(v.estimatedAuditBurn, null, label);
+    assert.equal(v.confirmPrompt, null, label);
+    assert.ok(v.reasons.length > 0, label);
+  }
+  // Critical risk is never skipped by quick or interactive signals
+  assert.equal(verify({ mode: "quick", risk: "critical" }).shouldAudit, true);
+  assert.equal(verify({ interactive: true, risk: "critical" }).shouldAudit, true);
+});
+
+test("large work gets a light audit and critical work a full audit, with confirmation only in smart_confirm", () => {
+  for (const [overrides, decision, cap] of [
+    [{ scope: "large", implementer: HIGH_CONF }, "cross_family_light", "medium"],
+    [{ risk: "critical", implementer: HIGH_CONF }, "cross_family_full", "high"],
+    [{ risk: "high", implementer: HIGH_CONF }, "cross_family_light", "medium"],
+    [{ risk: "high" }, "cross_family_full", "high"],
+    [{ risk: "high", scope: "large", implementer: HIGH_CONF }, "cross_family_full", "high"],
+    [{ risk: "critical", scope: "small", hasAutomatedChecks: true }, "cross_family_light", "medium"],
+  ]) {
+    const v = verify({ ...overrides, budgetProfile: "max_plan" });
+    assert.equal(v.decision, decision, JSON.stringify(overrides));
+    assert.equal(v.confirmRequired, true);
+    assert.ok(v.confirmPrompt.includes("gpt-6.3-astra") && !v.confirmPrompt.includes("\n"));
+    assert.equal(v.recommendedAuditor.lab, "openai");
+    assert.ok(atMost(v.recommendedAuditor.effort, cap), v.recommendedAuditor.effort);
+    assert.equal(v.recommendedAuditor.delegateTarget.options.reasoningEffort, v.recommendedAuditor.effort);
+    assert.equal(v.estimatedAuditBurn, v.recommendedAuditor.turnBurn);
+
+    const smart = verify({ ...overrides, verificationMode: "smart" });
+    assert.equal(smart.decision, decision);
+    assert.equal(smart.confirmRequired, false);
+    assert.equal(smart.confirmPrompt, null);
+  }
+});
+
+test("explicit audit requests bypass confirmation; off skips and always audits", () => {
+  const explicit = verify({ task: "Haz una auditoría del listado", implementer: HIGH_CONF });
+  assert.equal(explicit.explicitAudit, true);
+  assert.equal(explicit.shouldAudit, true);
+  assert.equal(explicit.confirmRequired, false);
+  assert.equal(verify({ role: "auditor", risk: "high" }).decision, "cross_family_full");
+
+  const off = verify({ verificationMode: "off", risk: "critical" });
+  assert.equal(off.decision, "self_check");
+  assert.equal(off.shouldAudit, false);
+  assert.equal(verify({ verificationMode: "off", scope: "small" }).decision, "skip");
+
+  const always = verify({ config: { verification: { mode: "always" } }, scope: "small", implementer: HIGH_CONF });
+  assert.equal(always.decision, "cross_family_light");
+  assert.equal(always.confirmRequired, false);
+  assert.equal(verify({ verificationMode: "always", scope: "large" }).decision, "cross_family_full");
+});
+
+test("low-confidence, canary, below-floor, and poorly audited implementers trigger a light audit", () => {
+  const telemetryFor = (bucket) => ({ stats: { "claudeAgent/claude-opus-5-6": { backend_coding: bucket } } });
+  for (const overrides of [
+    { implementer: LOW_CONF },
+    { implementer: { ...HIGH_CONF, isNewProvisional: true } },
+    { implementer: { ...HIGH_CONF, meetsFloor: false } },
+    { implementer: HIGH_CONF, telemetry: telemetryFor({ runs: 4, successes: 4, audits: 2, cleanAudits: 1 }) },
+    { implementer: null },
+  ]) {
+    const v = verify(overrides);
+    assert.equal(v.decision, "cross_family_light", JSON.stringify(overrides));
+    assert.equal(v.highConfidence, false);
+  }
+  const good = verify({ implementer: { ...HIGH_CONF, effectiveBenchmarkScore: 83 }, telemetry: telemetryFor({ runs: 4, successes: 4, audits: 0, cleanAudits: 0 }) });
+  assert.equal(good.implementerConfidence, 85);
+  assert.equal(good.highConfidence, true);
+  // Frontier models at operating effort (e.g. gpt-6.3-astra@high = 87 on backend_coding) skip routine audits
+  const frontierBackend = verify({ implementer: { ...HIGH_CONF, model: "gpt-6.3-astra", lab: "openai", effectiveBenchmarkScore: 87 } });
+  assert.equal(frontierBackend.decision, "self_check");
+  assert.equal(frontierBackend.highConfidence, true);
+});
+
+test("auditor pool stress degrades audits, except in the weekly expiry-harvest window", () => {
+  for (const codexPool of [{ fiveHourUsed: 70 }, { weeklyUsed: 85 }]) {
+    const light = verify({ codexPool });
+    assert.equal(light.decision, "self_check");
+    assert.equal(light.auditorPoolStressed, true);
+    assert.equal(light.downgradedByStress, true);
+
+    const critical = verify({ codexPool, risk: "critical" });
+    assert.equal(critical.decision, "cross_family_light");
+    assert.equal(critical.downgradedByStress, true);
+    assert.equal(critical.confirmRequired, true);
+    assert.ok(atMost(critical.recommendedAuditor.effort, "medium"));
+
+    assert.equal(verify({ codexPool, risk: "high" }).decision, "self_check");
+    assert.equal(verify({ codexPool, risk: "critical", config: { verification: { downgradeUnderStress: false } } }).decision, "cross_family_full");
+  }
+
+  const harvest = verify({ codexPool: { weeklyUsed: 88, hoursToWeeklyReset: 12 } });
+  assert.equal(harvest.decision, "cross_family_light");
+  assert.equal(harvest.auditorPoolStressed, false);
+
+  // Hard-walled pools never audit, even when critical or explicitly requested
+  for (const overrides of [{ risk: "critical" }, { role: "auditor" }, { verificationMode: "always" }]) {
+    const walled = verify({ codexPool: { fiveHourUsed: 95 }, ...overrides });
+    assert.equal(walled.decision, "self_check");
+    assert.equal(walled.downgradedByStress, true);
+  }
+});
+
+test("saver profiles skip optional light audits but keep high-stakes ones", () => {
+  for (const budgetProfile of ["pro_saver", "api_budget"]) {
+    const optional = verify({ budgetProfile });
+    assert.equal(optional.decision, "self_check");
+    assert.equal(optional.downgradedByStress, true);
+    assert.equal(verify({ budgetProfile, risk: "critical" }).decision, "cross_family_full");
+    assert.equal(verify({ budgetProfile, risk: "high", implementer: HIGH_CONF }).decision, "cross_family_light");
+  }
+});
+
+test("effortCap bounds effort but forcedEfforts pins win", () => {
+  const args = {
+    useCase: "debugging_audit",
+    liveState: verifyLiveState(),
+    benchmarks: readBenchmarks({ configOverride: {} }),
+    telemetry: { stats: {} },
+    budgetProfile: "max_quality",
+  };
+  for (const c of rankModelsForUseCase({ ...args, effortCap: "low" }).ranked) assert.equal(c.effort, "low");
+  const pinned = rankModelsForUseCase({ ...args, effortCap: "low", config: { forcedEfforts: { "gpt-6.3-astra": "xhigh" } } });
+  assert.equal(pinned.ranked.find((c) => c.model === "gpt-6.3-astra").effort, "xhigh");
+});
+
+test("buildRoutingPlan attaches a verdict for the model that will do the work", () => {
+  const base = { liveStateOverride: verifyLiveState(), configOverride: {}, telemetryOverride: { stats: {} } };
+  const plan = buildRoutingPlan({ ...base, task: "Rotate JWT credentials" });
+  assert.equal(plan.verification.decision, "cross_family_full");
+  assert.notEqual(plan.verification.recommendedAuditor.lab, plan.implementer[0].lab);
+  assert.ok(plan.auditorLight.every((c) => atMost(c.effort, "medium")));
+  assert.ok(plan.auditor.every((c) => atMost(c.effort, "high")));
+
+  // excludeLab names the audited lab for auditors, and the disallowed lab for implementers
+  for (const lab of ["anthropic", "openai"]) {
+    const audit = buildRoutingPlan({ ...base, task: "Check the change", role: "auditor", excludeLab: lab });
+    assert.notEqual(audit.verification.recommendedAuditor.lab, lab);
+    const impl = buildRoutingPlan({ ...base, task: "Rotate JWT credentials", excludeLab: lab });
+    assert.equal(impl.verification.recommendedAuditor.lab, lab);
   }
 });

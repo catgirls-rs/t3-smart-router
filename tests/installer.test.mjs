@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+  GLOBAL_RULES_CONTENT,
   installToT3,
   RULES_END_MARKER,
   RULES_START_MARKER,
@@ -84,6 +85,14 @@ test("installToT3 backs up settings, preserves existing MCP, installs workflows,
 
     const cfg = JSON.parse(fs.readFileSync(path.join(home, "smart-router.config.json"), "utf8"));
     assert.equal(cfg.budgetProfile, "max_plan");
+    assert.equal(cfg.verification.mode, "smart_confirm");
+
+    // Re-installing never overwrites an existing config
+    fs.writeFileSync(path.join(home, "smart-router.config.json"), JSON.stringify({ verification: { mode: "smart" } }));
+    installToT3({ t3Home: home, installWorkflows: true });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, "smart-router.config.json"), "utf8")), { verification: { mode: "smart" } });
+    const configCheck = runDoctor({ t3Home: home }).checks.find((c) => c.name === "user-config");
+    assert.ok(configCheck.detail.includes("verification=smart"));
 
     assert.equal(fs.existsSync(path.join(home, "workflows", "tri-model-delivery.ts")), true);
     assert.equal(fs.existsSync(path.join(home, "workflows", "model-radar.ts")), true);
@@ -139,6 +148,10 @@ test("installToT3 --rules preserves user notes, is idempotent, updates doctor, a
     assert.ok(claudeText.includes("Keep TypeScript strict."));
     assert.ok(claudeText.includes(RULES_START_MARKER));
     assert.ok(claudeText.includes(RULES_END_MARKER));
+    assert.ok(claudeText.includes(GLOBAL_RULES_CONTENT));
+    for (const term of ["Smart verification", "`verification`", "self_check", "confirmRequired", "excludeLab", "auditTier"]) {
+      assert.ok(GLOBAL_RULES_CONTENT.includes(term), term);
+    }
     assert.equal(fs.existsSync(codexMd), true);
     assert.equal(fs.existsSync(geminiMd), true);
 
@@ -152,6 +165,7 @@ test("installToT3 --rules preserves user notes, is idempotent, updates doctor, a
     const doctor = runDoctor({ t3Home, homeDir: fakeHome });
     const rulesCheck = doctor.checks.find((c) => c.name === "global-rules");
     assert.ok(rulesCheck.detail.startsWith("3/3 installed"));
+    assert.ok(doctor.checks.find((c) => c.name === "user-config").detail.includes("verification=smart_confirm"));
 
     // Uninstall removes only managed block, restoring user notes and deleting empty created files
     const un = uninstallFromT3({ t3Home, homeDir: fakeHome, removeRules: true });

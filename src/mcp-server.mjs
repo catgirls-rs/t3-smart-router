@@ -1,4 +1,6 @@
 import {
+  AUDIT_TIERS,
+  auditTierLimits,
   BUDGET_PROFILES,
   buildRoutingPlan,
   computeQuotaAdjustment,
@@ -8,14 +10,20 @@ import {
   readTelemetry,
   readUserConfig,
   recordTelemetry,
+  resolveAuditTier,
   resolvePoolRule,
+  resolveVerificationPolicy,
+  RISK_LEVELS,
   scanModelRadar,
+  SCOPE_LEVELS,
+  toDelegateTarget,
   USE_CASES,
+  VERIFICATION_MODES,
 } from "./router-engine.mjs";
 
 const SERVER_INFO = {
   name: "t3-smart-router",
-  version: "0.1.2",
+  version: "0.2.0",
 };
 
 const DEFAULT_LEASE_TTL_MS = 10 * 60 * 1000;
@@ -42,7 +50,10 @@ export const SERVER_INSTRUCTIONS = [
   "- For any non-trivial request (coding, solving workshops/exercises, debugging, UI, architecture, refactors, or analyzing attached files) — even when the user does NOT explicitly mention delegation — briefly inspect any attached files to understand the domain, then call `route_recommend` FIRST with a concrete `task` description and `role` (`planner`, `implementer`, `auditor`, or `quick`). Skip only for trivial greetings or 1-line factual questions.",
   "- If `route_recommend` selects a better-suited model or less-used quota pool and `delegate_task` is available, proactively delegate execution via `delegate_task` passing the returned `delegateTarget` (`providerInstanceId`, `model`, `options`) directly into `delegate_task.target` along with full context and attached file paths.",
   "- Before any `delegate_task` call, always use `route_recommend` first to pick the optimal target.",
-  "- For verification/audits after an implementation or solution, call `route_recommend` with `role: \"auditor\"` and `excludeLab` set to the implementer's lab so audits are cross-family.",
+  "- Smart verification: inspect the `verification` verdict (`skip`, `self_check`, `cross_family_light`, `cross_family_full`) returned by `route_recommend` for the implementation. Pass `scope`, `risk`, `interactive`, `hasAutomatedChecks`, or `filesChanged` when you know them.",
+  "- When `verification.shouldAudit` is `false` (`skip` / `self_check`): do NOT spawn a cross-family auditor; rely on local tests/checks or live user feedback.",
+  "- When `verification.shouldAudit` and `verification.confirmRequired` are both `true`: briefly ask the user before spawning the auditor, citing `verification.confirmPrompt` (or the reason, auditor `model@effort`, and burn). When `confirmRequired` is `false`, run the audit without asking.",
+  "- To run an audit, use `verification.recommendedAuditor.delegateTarget`, or call `route_recommend` with `role: \"auditor\"`, `excludeLab` set to the implementer's lab, and `auditTier` (`\"light\"` = diff-only, capped at `medium`; `\"full\"` = deep audit, capped at `high`). Never audit an audit.",
   "- Call `quota_status` before parallel planning or whenever checking remaining 5h/weekly capacity across pools.",
   "- Never switch models mid-thread (preserves prompt cache); route per phase or delegated subtask instead.",
   "- After a delegated task finishes, call `route_record_outcome` with its outcome (`success`, and `auditClean` when audited) so routing improves from local telemetry.",
@@ -80,6 +91,38 @@ export const TOOLS = [
         excludeLab: {
           type: "string",
           description: "Exclude a model lab (e.g., anthropic, openai, google, deepseek) for cross-family audits.",
+        },
+        scope: {
+          type: "string",
+          enum: ["auto", ...SCOPE_LEVELS],
+          description: "Change size for the verification verdict (default: auto, inferred from task/filesChanged).",
+        },
+        risk: {
+          type: "string",
+          enum: ["auto", ...RISK_LEVELS],
+          description: "Risk level for the verification verdict (default: auto, inferred from task).",
+        },
+        interactive: {
+          type: "boolean",
+          description: "True when the user is iterating live and reviewing results (default: inferred from task).",
+        },
+        hasAutomatedChecks: {
+          type: "boolean",
+          description: "True when automated tests/checks cover the change and pass (default: false).",
+        },
+        filesChanged: {
+          type: "number",
+          description: "Number of files changed, used to infer scope.",
+        },
+        verificationMode: {
+          type: "string",
+          enum: ["auto", ...VERIFICATION_MODES],
+          description: "Verification mode override (default: auto, uses config verification.mode or smart_confirm).",
+        },
+        auditTier: {
+          type: "string",
+          enum: ["auto", ...AUDIT_TIERS],
+          description: "Only for role=auditor: light (diff-only, effort <= medium) or full (deep, effort <= high). Default: auto.",
         },
       },
       required: ["task"],
@@ -136,23 +179,6 @@ export const TOOLS = [
     },
   },
 ];
-
-function toDelegateTarget(candidate) {
-  const optionsObj = {};
-  for (const opt of candidate.options ?? []) {
-    if (opt && typeof opt.id === "string") {
-      optionsObj[opt.id] = opt.value;
-    }
-  }
-  const target = {
-    providerInstanceId: candidate.instanceId,
-    model: candidate.model,
-  };
-  if (Object.keys(optionsObj).length > 0) {
-    target.options = optionsObj;
-  }
-  return target;
-}
 
 function summarizeCandidate(c) {
   return {
@@ -253,8 +279,18 @@ function handleRouteRecommend(args = {}, opts = {}) {
     configOverride: config,
     inFlightByPool,
     nowMs,
+    role,
+    excludeLab,
+    scope: args.scope,
+    risk: args.risk,
+    interactive: args.interactive,
+    hasAutomatedChecks: args.hasAutomatedChecks,
+    filesChanged: args.filesChanged,
+    verificationMode: args.verificationMode,
   });
-  let candidates = plan[role] ?? plan.implementer;
+  const auditTier =
+    role === "auditor" ? resolveAuditTier(args.auditTier, plan.verification) : null;
+  let candidates = auditTier === "light" ? plan.auditorLight : (plan[role] ?? plan.implementer);
 
   if (excludeLab) {
     const benchmarks = readBenchmarks({ ...opts, configOverride: config });
@@ -286,6 +322,9 @@ function handleRouteRecommend(args = {}, opts = {}) {
       preferFast: role === "quick" || mode === "quick",
       budgetProfile: plan.budgetProfile,
       inFlightByPool,
+      ...(auditTier
+        ? auditTierLimits(resolveVerificationPolicy(benchmarks, config), auditTier)
+        : {}),
     }).ranked.slice(0, 6);
   }
 
@@ -294,6 +333,7 @@ function handleRouteRecommend(args = {}, opts = {}) {
     throw new Error("No eligible models available in ready provider caches.");
   }
 
+  // Lease only the routed model; verification.recommendedAuditor may never run.
   state.push({
     pool: top.pool,
     modelKey: `${top.instanceId}/${top.model}`,
@@ -307,12 +347,14 @@ function handleRouteRecommend(args = {}, opts = {}) {
     budgetProfile: plan.budgetProfile,
     detectedTaskType: plan.detectedTaskType,
     excludeLab,
+    auditTier,
     avgWeeklyUsed: plan.avgWeeklyUsed,
     newModelsDetected: plan.newModelsDetected,
     recommended: summarizeCandidate(top),
     delegateTarget: toDelegateTarget(top),
     fallbacks: candidates.slice(1, 4).map(summarizeCandidate),
     pools: plan.pools,
+    verification: plan.verification,
   };
 }
 

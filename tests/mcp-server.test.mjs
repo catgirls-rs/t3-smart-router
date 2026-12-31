@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { handleRpcMessage } from "../src/mcp-server.mjs";
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MCP_BIN = path.resolve(TEST_DIR, "..", "bin", "t3-smart-router-mcp.mjs");
@@ -147,10 +148,12 @@ test("MCP server works E2E with newline-delimited JSON-RPC", async () => {
     assert.equal(res.messages.length, 6);
 
     const init = res.messages.find((m) => m.id === 1).result;
-    assert.equal(init.serverInfo.version, "0.1.2");
+    assert.equal(init.serverInfo.version, "0.2.0");
     assert.equal(typeof init.instructions, "string");
     assert.ok(init.instructions.includes("route_recommend"));
     assert.ok(init.instructions.includes("delegateTarget"));
+    assert.ok(init.instructions.includes("verification.shouldAudit"));
+    assert.ok(init.instructions.includes("confirmRequired"));
 
     const tools = res.messages.find((m) => m.id === 2).result.tools.map((t) => t.name);
     assert.deepEqual(tools, ["route_recommend", "quota_status", "route_record_outcome", "model_radar_check"]);
@@ -163,6 +166,9 @@ test("MCP server works E2E with newline-delimited JSON-RPC", async () => {
     assert.equal(rec.delegateTarget.providerInstanceId, "codex");
     assert.equal(rec.delegateTarget.model, "gpt-6.3-astra");
     assert.ok(rec.delegateTarget.options?.reasoningEffort);
+
+    assert.equal(typeof rec.verification.shouldAudit, "boolean");
+    assert.ok(rec.verification.reasons.length > 0);
 
     const tel = JSON.parse(res.messages.find((m) => m.id === 5).result.content[0].text);
     assert.equal(tel.recorded, true);
@@ -293,6 +299,62 @@ test("MCP server spreads consecutive parallel route_recommend calls and releases
 
     const qAfter = JSON.parse(res.messages.find((m) => m.id === 6).result.content[0].text);
     assert.equal(qAfter.pools.codex.inFlightCount, 0);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("route_recommend returns verification, honors auditTier, and never leases the recommended auditor", () => {
+  const home = createMockHome();
+  try {
+    const codex = JSON.parse(fs.readFileSync(path.join(home, "caches", "codex.json"), "utf8"));
+    fs.writeFileSync(
+      path.join(home, "caches", "claudeAgent.json"),
+      JSON.stringify({ ...codex, driver: "claudeAgent", instanceId: "claudeAgent", models: [{ ...codex.models[0], slug: "claude-opus-5-6" }] }),
+    );
+    fs.writeFileSync(path.join(home, "smart-router.config.json"), JSON.stringify({ budgetProfile: "max_quality" }));
+
+    const call = (name, args = {}, inFlightState = []) => {
+      const res = handleRpcMessage(
+        { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+        { t3Home: home, inFlightState },
+      );
+      assert.notEqual(res.result.isError, true, res.result.content[0].text);
+      return JSON.parse(res.result.content[0].text);
+    };
+    const recommend = (args, state) => call("route_recommend", { task: "Build customer listing", ...args }, state);
+
+    // The auditor pool must stay unleased
+    const state = [];
+    const critical = recommend({ risk: "critical" }, state);
+    assert.equal(critical.verification.decision, "cross_family_full");
+    assert.equal(critical.verification.confirmRequired, true);
+    assert.notEqual(critical.verification.recommendedAuditor.pool, critical.recommended.pool);
+    assert.deepEqual(state.map((l) => l.pool), [critical.recommended.pool]);
+    const pools = call("quota_status", {}, state).pools;
+    assert.equal(pools[critical.verification.recommendedAuditor.pool].inFlightCount, 0);
+
+    // Optional inputs reach the policy
+    assert.equal(recommend({ scope: "small", risk: "low" }).verification.decision, "skip");
+    assert.equal(recommend({ interactive: true }).verification.decision, "self_check");
+    assert.equal(recommend({ hasAutomatedChecks: true }).verification.decision, "skip");
+    assert.equal(recommend({ filesChanged: 20 }).verification.scope, "large");
+    assert.equal(recommend({ risk: "critical", verificationMode: "off" }).verification.shouldAudit, false);
+    assert.equal(recommend({ risk: "critical", verificationMode: "smart" }).verification.confirmRequired, false);
+
+    // Audit tiers cap effort with and without excludeLab
+    for (const extra of [{}, { excludeLab: "anthropic" }]) {
+      const light = recommend({ role: "auditor", auditTier: "light", risk: "critical", ...extra });
+      assert.equal(light.auditTier, "light");
+      for (const c of [light.recommended, ...light.fallbacks]) assert.ok(["low", "medium"].includes(c.effort), c.effort);
+      const full = recommend({ role: "auditor", auditTier: "full", ...extra });
+      for (const c of [full.recommended, ...full.fallbacks]) assert.ok(["low", "medium", "high"].includes(c.effort), c.effort);
+      assert.equal(recommend({ role: "auditor", ...extra }).auditTier, "light");
+      assert.equal(recommend({ role: "auditor", risk: "high", ...extra }).auditTier, "full");
+    }
+    const excluded = recommend({ role: "auditor", excludeLab: "anthropic" });
+    assert.equal(excluded.recommended.lab, "openai");
+    assert.equal(excluded.verification.recommendedAuditor.lab, "openai");
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

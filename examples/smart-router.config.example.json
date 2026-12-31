@@ -23,5 +23,20 @@
     "debugging_audit": 80,
     "fast_iteration": 70
   },
+  "verification": {
+    "mode": "smart_confirm",
+    "minConfidenceToSkip": 84,
+    "minMarginOverFloorToSkip": 5,
+    "minTelemetryCleanRateToSkip": 0.8,
+    "skipInInteractive": true,
+    "skipInQuickMode": true,
+    "skipSmallScope": true,
+    "skipWhenChecksPass": true,
+    "lightAuditMaxEffort": "medium",
+    "fullAuditMaxEffort": "high",
+    "auditorPoolStress5h": 70,
+    "auditorPoolStressWeekly": 85,
+    "downgradeUnderStress": true
+  },
   "staleAfterDays": 7
 }

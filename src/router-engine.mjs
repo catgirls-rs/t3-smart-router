@@ -28,6 +28,28 @@ export const BUDGET_PROFILES = [
 ];
 
 const STANDARD_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
+export const VERIFICATION_MODES = ["smart_confirm", "smart", "off", "always"];
+export const RISK_LEVELS = ["low", "medium", "high", "critical"];
+export const SCOPE_LEVELS = ["small", "medium", "large"];
+export const AUDIT_TIERS = ["light", "full"];
+
+export const DEFAULT_VERIFICATION_POLICY = Object.freeze({
+  mode: "smart_confirm",
+  minConfidenceToSkip: 84,
+  minMarginOverFloorToSkip: 5,
+  minTelemetryCleanRateToSkip: 0.8,
+  skipInInteractive: true,
+  skipInQuickMode: true,
+  skipSmallScope: true,
+  skipWhenChecksPass: true,
+  lightAuditMaxEffort: "medium",
+  fullAuditMaxEffort: "high",
+  auditorPoolStress5h: 70,
+  auditorPoolStressWeekly: 85,
+  downgradeUnderStress: true,
+});
+
 const EFFORT_OPTION_IDS = ["thought_level", "effort", "reasoningEffort"];
 
 const SESSION_WINDOW_IDS = new Set(["five_hour", "primary", "session"]);
@@ -104,6 +126,25 @@ export function resolveTelemetryPath({ t3Home, telemetryPath } = {}) {
   return telemetryPath || path.join(resolveT3Home(t3Home), "smart-router-telemetry.json");
 }
 
+/** Keep only known verification keys whose values have the right type. */
+function sanitizeVerificationConfig(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const clean = {};
+  for (const [key, fallback] of Object.entries(DEFAULT_VERIFICATION_POLICY)) {
+    const value = raw[key];
+    const valid =
+      key === "mode"
+        ? VERIFICATION_MODES.includes(value)
+        : typeof fallback === "string"
+          ? STANDARD_EFFORTS.includes(value)
+          : typeof fallback === "number"
+            ? Number.isFinite(value)
+            : typeof value === "boolean";
+    if (valid) clean[key] = value;
+  }
+  return clean;
+}
+
 export function readUserConfig({ t3Home, configPath } = {}) {
   const raw = safeReadJson(resolveConfigPath({ t3Home, configPath }), {});
   if (!raw || typeof raw !== "object") return {};
@@ -128,6 +169,7 @@ export function readUserConfig({ t3Home, configPath } = {}) {
       raw.roleFloors && typeof raw.roleFloors === "object" && !Array.isArray(raw.roleFloors)
         ? raw.roleFloors
         : {},
+    verification: sanitizeVerificationConfig(raw.verification),
     staleAfterDays:
       typeof raw.staleAfterDays === "number" && Number.isFinite(raw.staleAfterDays) && raw.staleAfterDays > 0
         ? raw.staleAfterDays
@@ -170,6 +212,7 @@ export function readBenchmarks(opts = {}) {
         sessionEmergencyThreshold: 75,
       },
     },
+    defaultVerificationPolicy: { ...DEFAULT_VERIFICATION_POLICY },
     models: {},
   });
 
@@ -337,12 +380,17 @@ export function upsertBenchmarkModels(entries, statusOverride, opts = {}) {
   return { updatedAt: nowIso, updated, benchmarksPath: filePath };
 }
 
-export function classifyTaskType(task) {
-  // Classify strictly on task text so repo paths like "acme-web" never bias toward frontend_ui.
-  // Strip spreadsheet error-wrapper function names so SI.ERROR/IFERROR do not trigger debugging_audit.
-  const text = `${task ?? ""}`
+// Strip spreadsheet error-wrapper function names so SI.ERROR/IFERROR do not trigger debugging_audit.
+function normalizeTaskText(task) {
+  return `${task ?? ""}`
+    .normalize("NFC")
     .toLowerCase()
     .replace(/\b(?:si\.error|iferror|iserror|isna|si\.nd|onerror)\b/g, " ");
+}
+
+export function classifyTaskType(task) {
+  // Classify strictly on task text so repo paths like "acme-web" never bias toward frontend_ui.
+  const text = normalizeTaskText(task);
 
   const rules = [
     {
@@ -371,6 +419,7 @@ export function classifyTaskType(task) {
         /\blanding\b|\bweb\b|\bdesign\b|\bdise[nñ]o\b|\bresponsive\b|\bmodal\b|\bdashboard\b|\bcatalogo\b|\bcatálogo\b/,
         /\bcanvas\b|\bsvg\b|\bgsap\b|\bthree\.?js\b|\b3d\b|\banimation\b|\banimaci[oó]n\b|\bhtml\b/,
         /\bpdf\b|\bscreenshot\b|\bcaptura\b|\bcomponente?\b|\bp[aá]gina\b|\bpage\b|\blayout\b|\btheme\b|\bchart\b/,
+        /(?<![\p{L}\p{N}_])(?:buttons?|bot[oó]n(?:es)?|colou?rs?|padding|spacing)(?![\p{L}\p{N}_])/u,
       ],
     },
     {
@@ -378,7 +427,7 @@ export function classifyTaskType(task) {
       patterns: [
         /\bworkflow\b|\borchestr\w*\b|\borquest\w*\b|\bpipeline\b|\bautomat\w*\b|\bcrm\b|\bci\/cd\b/,
         /\bwhatsapp\b|\bslack\b|\bwebhook\b|\bagent\b|\bagente\b|\bmulti[- ]?agent\b|\bsubagent\b/,
-        /\bcron\b|\bschedule\b|\bhand[- ]?off\b|\brouter\b|\bquota\b|\bcuota\b|\bbot\b/,
+        /(?<![\p{L}\p{N}_])(?:cron|schedule|hand[- ]?off|router|quota|cuota|bot)(?![\p{L}\p{N}_])/u,
       ],
     },
     {
@@ -766,6 +815,7 @@ export function evaluateBestEffortForModel({
   preferFast = false,
   forcedEffort = null,
   poolMaxEffort = null,
+  effortCap = null,
 }) {
   const cal = benchmarks.effortCalibration ?? {};
   const burnMults = cal.burnMultipliers ?? { low: 0.45, medium: 1.0, high: 1.8, xhigh: 3.2, max: 5.5 };
@@ -836,6 +886,9 @@ export function evaluateBestEffortForModel({
   if (poolMaxEffort && STANDARD_EFFORTS.includes(poolMaxEffort)) {
     maxEffort = capEffort(maxEffort, poolMaxEffort);
   }
+  if (STANDARD_EFFORTS.includes(effortCap)) {
+    maxEffort = capEffort(maxEffort, effortCap);
+  }
 
   let candidateEfforts;
   if (forcedEffort && entry.allowedEfforts.includes(forcedEffort)) {
@@ -888,6 +941,7 @@ export function rankModelsForUseCase({
   preferFast = false,
   budgetProfile = "pro_balanced",
   inFlightByPool = {},
+  effortCap = null,
 }) {
   const activePools = Object.values(liveState.pools).filter((p) => p.available && p.hasUsageLimits !== false);
   const avgWeeklyUsed =
@@ -934,6 +988,7 @@ export function rankModelsForUseCase({
       preferFast,
       forcedEffort,
       poolMaxEffort: typeof poolRule.maxEffort === "string" ? poolRule.maxEffort : null,
+      effortCap,
     });
 
     const quota = computeQuotaAdjustment(pool, avgWeeklyUsed, poolRule);
@@ -1017,6 +1072,392 @@ export function rankModelsForUseCase({
   return { avgWeeklyUsed, floor, ranked: finalList };
 }
 
+// --- Smart Adaptive Verification Policy -------------------------------------------------------
+
+// JS `\b` is ASCII-only, so it misses boundaries next to accented letters ("tú", "botón").
+function wordRe(...alternatives) {
+  return new RegExp(`(?<![\\p{L}\\p{N}_])(?:${alternatives.join("|")})(?![\\p{L}\\p{N}_])`, "u");
+}
+
+const CRITICAL_RISK_RE = wordRe(
+  "security|seguridad",
+  "auth|authentication|authorization|autenticaci[oó]n|autorizaci[oó]n|oauth2?|jwt|rbac|acls?|permissions?|permisos?",
+  "crypto|cryptography|encrypt(?:s|ed|ion)?|cifrado|secrets?|credentials?|credencial(?:es)?",
+  "owasp|xss|csrf|sqli|injections?|inyecci[oó]n|pentest|vuln(?:s|erabilidad(?:es)?|erability|erabilities)?",
+  "payments?|pagos?|billing|stripe|checkout|invoices?|facturas?|financial|financier[oa]s?|ledger|accounting|contabilidad",
+  "production|producci[oó]n|deploy(?:s|ed|ing|ment|ments)?|despliegues?|desplegar",
+  "migrations?|migraci[oó]n|migraciones|schema drop|drop (?:schema|table|database)|destructive|destructiv[oa]s?",
+  "terraform|kubernetes|backups?|restore",
+);
+
+const HIGH_RISK_RE = wordRe(
+  "databases?|bases? de datos|sql|concurrency|concurrencia|race conditions?|locks?|locking|distributed|distribuid[oa]s?",
+  "cache invalidation|state machines?|parsers?|compilers?",
+  "ooxml|xlsx|formulas?|f[oó]rmulas?|pivot\\p{L}*",
+  "compliance|gdpr|hipaa|webhooks?|queues?|workers?",
+  "refactor(?:s|ed|ing|iza|izar|izaci[oó]n)?",
+);
+
+const LOW_RISK_RE = wordRe(
+  "typos?|renam(?:e|es|ed|ing)|renombra\\p{L}*|readme|docs?|documentation|documentaci[oó]n|copy|textos?",
+  "comments?|comentarios?|docstrings?|format(?:s|ting)?|formato|lint(?:ing)?|css|colou?rs?|spacing|padding|icons?|labels?",
+  "changelog|examples?|mocks?|quick|r[aá]pid[oa]s?|peque[nñ][oa]s?|minor|trivial|ajustes? menor(?:es)?",
+  "buttons?|bot[oó]n|botones",
+);
+
+const LARGE_SCOPE_RE = wordRe(
+  "full(?![- ]?(?:width|height|screen|bleed))|complete|entire|whole|end[- ]?to[- ]?end|e2e",
+  "multi[- ]?(?:file|phase|step|module|service|agent)s?|from scratch|desde cero|rewrite|reescribir",
+  "redesign|redise[nñ](?:o|ar)|arquitectura|architecture|migrations?|migraci[oó]n|sistema completo",
+  "platform|plataforma|major refactor|refactorizaci[oó]n completa|big plan|plan grande|epic|roadmap",
+);
+
+const SMALL_SCOPE_RE = wordRe(
+  "small|peque[nñ][oa]s?|tiny|quick|r[aá]pid[oa]s?|single[- ]?file|un archivo|one[- ]?liner|minor|menor(?:es)?",
+  "tweaks?|ajustes?|typos?|renam(?:e|ing)|renombra\\p{L}*|hotfix|patch|solo cambia\\p{L}*|just update|only change",
+  "add (?:a )?button|cambia(?:r)? (?:el )?color|update (?:the )?text",
+);
+
+const INTERACTIVE_RE = wordRe(
+  "live|en vivo|iterat\\p{L}*|t[uú] a t[uú]|preview|prototype|prototipo|playground|tweak\\p{L}*|ajust\\p{L}*",
+  "polish|pulir|explor\\p{L}*|draft|borrador|interactive|interactiv[oa]|step by step|paso a paso|vamos viendo",
+);
+
+const AUDIT_WORDS = "audit(?:or[ií]a|ar)?|aud[ií]ta(?:lo|la)?|code review|cross[- ]?family|security review|pentest";
+const EXPLICIT_AUDIT_RE = wordRe(
+  AUDIT_WORDS,
+  "verify thoroughly|verif[ií]ca(?:r|lo|la|rlo|rla)? a fondo|double[- ]?check",
+  "second opinion|segunda opini[oó]n|revisi[oó]n profunda",
+);
+// "audit log" is a product feature and "skip the audit" is an opt-out; neither requests an audit.
+const NON_REQUEST_AUDIT_RE = new RegExp(
+  [
+    wordRe("audit[- ]?(?:log|trail|event|table|record|history|entr)\\p{L}*").source,
+    wordRe("(?:log|logs|registros?|tablas?|historial|bit[aá]cora) de auditor[ií]a").source,
+    wordRe(
+      `(?:without|skip|no|sin|do not|don['’]t|no hagas|omite|omitir) (?:(?:do|run|an?|the|any|una?|la|full|cross[- ]?family) ){0,3}(?:${AUDIT_WORDS})`,
+    ).source,
+  ].join("|"),
+  "gu",
+);
+
+export function classifyTaskRisk(task) {
+  const text = normalizeTaskText(task);
+  if (CRITICAL_RISK_RE.test(text)) return "critical";
+  if (HIGH_RISK_RE.test(text)) return "high";
+  if (LOW_RISK_RE.test(text)) return "low";
+  return "medium";
+}
+
+export function classifyTaskScope(
+  task,
+  { filesChanged = null, mode = "full", detectedTaskType = null } = {},
+) {
+  if (typeof filesChanged === "number" && Number.isFinite(filesChanged)) {
+    if (filesChanged <= 3) return "small";
+    return filesChanged <= 10 ? "medium" : "large";
+  }
+  const text = normalizeTaskText(task);
+  const listItems = text.match(/^\s*(?:[-*•]|\d+[.)])\s+/gm)?.length ?? 0;
+  if (LARGE_SCOPE_RE.test(text) || text.length >= 600 || listItems >= 4) return "large";
+  if (SMALL_SCOPE_RE.test(text)) return "small";
+  if (mode === "quick" || detectedTaskType === "fast_iteration") return "small";
+  return "medium";
+}
+
+export function detectInteractiveSignals(task) {
+  return INTERACTIVE_RE.test(normalizeTaskText(task));
+}
+
+export function detectExplicitAuditRequest(task) {
+  return EXPLICIT_AUDIT_RE.test(normalizeTaskText(task).replace(NON_REQUEST_AUDIT_RE, " "));
+}
+
+export function resolveVerificationPolicy(benchmarks = {}, config = {}, overrideMode = null) {
+  const policy = {
+    ...DEFAULT_VERIFICATION_POLICY,
+    ...sanitizeVerificationConfig(benchmarks?.defaultVerificationPolicy),
+    ...sanitizeVerificationConfig(config?.verification),
+  };
+  if (VERIFICATION_MODES.includes(overrideMode)) policy.mode = overrideMode;
+  return policy;
+}
+
+/** Audit tier for an auditor route: explicit tier wins, otherwise "full" only for high stakes. */
+export function resolveAuditTier(auditTier, { riskLevel, scope } = {}) {
+  if (AUDIT_TIERS.includes(auditTier)) return auditTier;
+  return riskLevel === "critical" || riskLevel === "high" || scope === "large" ? "full" : "light";
+}
+
+/** Ranking parameters that bound an audit's cost for its tier. */
+export function auditTierLimits(policy, auditTier) {
+  return auditTier === "light"
+    ? { effortCap: policy.lightAuditMaxEffort, preferFast: true }
+    : { effortCap: policy.fullAuditMaxEffort, preferFast: false };
+}
+
+export function toDelegateTarget(candidate) {
+  const options = {};
+  for (const opt of candidate.options ?? []) {
+    if (opt && typeof opt.id === "string") options[opt.id] = opt.value;
+  }
+  return {
+    providerInstanceId: candidate.instanceId,
+    model: candidate.model,
+    ...(Object.keys(options).length > 0 ? { options } : {}),
+  };
+}
+
+function assessImplementerConfidence({ implementer, telemetry, useCase, floor, policy }) {
+  const base = implementer?.effectiveBenchmarkScore ?? 75;
+  let score = base;
+  let telemetryCaution = false;
+
+  const bucket = telemetry?.stats?.[`${implementer?.instanceId}/${implementer?.model}`]?.[useCase];
+  if (bucket) {
+    const cleanRate = bucket.audits > 0 ? bucket.cleanAudits / bucket.audits : 1;
+    if (bucket.audits >= 2 && cleanRate < policy.minTelemetryCleanRateToSkip) {
+      score -= 6;
+      telemetryCaution = true;
+    } else if (bucket.runs >= 3 && bucket.successes / bucket.runs >= 0.9 && cleanRate >= 0.85) {
+      score += 2;
+    }
+  }
+  if (implementer?.isNewProvisional) score -= 8;
+  if (implementer?.meetsFloor === false) score -= 10;
+
+  const confidence = round1(clamp(score, 0, 100));
+  const highConfidence =
+    confidence >= policy.minConfidenceToSkip &&
+    base - floor >= policy.minMarginOverFloorToSkip &&
+    !implementer?.isNewProvisional &&
+    implementer?.meetsFloor !== false &&
+    !telemetryCaution;
+  return { confidence, highConfidence, telemetryCaution };
+}
+
+/** Zero-quota outcomes for smart modes; returns null when an audit is warranted. */
+function matchSmartSkipGate({ policy, mode, role, detectedTaskType, risk, scope, interactive, checksPass, highConfidence }) {
+  const routine = risk === "low" || risk === "medium";
+  const quick = mode === "quick" || role === "quick" || detectedTaskType === "fast_iteration";
+
+  if (policy.skipInQuickMode && quick && risk !== "critical") {
+    return { decision: "skip", reason: "Quick/fast-iteration task without critical risk." };
+  }
+  if (policy.skipInInteractive && interactive && risk !== "critical" && scope !== "large") {
+    return { decision: "self_check", reason: "Interactive session: live user feedback replaces a separate audit." };
+  }
+  if (policy.skipSmallScope && scope === "small" && routine) {
+    return { decision: "skip", reason: `Small scope with ${risk} risk.` };
+  }
+  if (scope === "small" && risk === "high" && highConfidence && checksPass) {
+    return { decision: "self_check", reason: "Small high-risk change by a high-confidence implementer with passing checks." };
+  }
+  if (highConfidence && scope !== "large" && routine) {
+    return {
+      decision: checksPass ? "skip" : "self_check",
+      reason: `High-confidence implementer on ${risk}-risk work${checksPass ? " with passing checks" : "; local checks are enough"}.`,
+    };
+  }
+  if (policy.skipWhenChecksPass && checksPass && scope !== "large" && routine) {
+    return { decision: "skip", reason: `Automated checks pass on ${risk}-risk work.` };
+  }
+  return null;
+}
+
+function pickSmartAuditTier({ risk, scope, checksPass, highConfidence }) {
+  if (risk === "critical") return scope === "small" && checksPass ? "light" : "full";
+  if (scope === "large") return risk === "high" ? "full" : "light";
+  if (risk === "high") return highConfidence ? "light" : "full";
+  return "light";
+}
+
+export function evaluateVerificationPolicy({
+  task = "",
+  mode = "full",
+  role = "implementer",
+  detectedTaskType = null,
+  implUseCase = null,
+  implementer = null,
+  floor = 78,
+  liveState,
+  benchmarks,
+  telemetry,
+  config = {},
+  budgetProfile = "pro_balanced",
+  inFlightByPool = {},
+  scope = "auto",
+  risk = "auto",
+  interactive = null,
+  hasAutomatedChecks = false,
+  filesChanged = null,
+  verificationMode = null,
+} = {}) {
+  const policy = resolveVerificationPolicy(benchmarks, config, verificationMode);
+  const riskLevel = RISK_LEVELS.includes(risk) ? risk : classifyTaskRisk(task);
+  const scopeLevel = SCOPE_LEVELS.includes(scope)
+    ? scope
+    : classifyTaskScope(task, { filesChanged, mode, detectedTaskType });
+  const isInteractive = typeof interactive === "boolean" ? interactive : detectInteractiveSignals(task);
+  const checksPass = hasAutomatedChecks === true;
+  const explicitAudit = mode === "audit" || role === "auditor" || detectExplicitAuditRequest(task);
+
+  const { confidence, highConfidence, telemetryCaution } = assessImplementerConfidence({
+    implementer,
+    telemetry,
+    useCase: implUseCase || detectedTaskType || "backend_coding",
+    floor,
+    policy,
+  });
+
+  const pools = liveState?.pools ?? {};
+  const isHardWalled = (p) => !p || !p.available || p.fiveHourUsed >= 95 || p.weeklyUsed >= 98;
+  const isStressed = (p) =>
+    isHardWalled(p) ||
+    (p.hasUsageLimits !== false &&
+      (p.fiveHourUsed >= policy.auditorPoolStress5h ||
+        (p.weeklyUsed >= policy.auditorPoolStressWeekly && !isExpiryHarvestWindow(p))));
+
+  const pickAuditor = (tier) => {
+    const { ranked } = rankModelsForUseCase({
+      useCase: "debugging_audit",
+      role: "auditor",
+      liveState: { pools, catalog: liveState?.catalog ?? [] },
+      benchmarks: benchmarks ?? {},
+      telemetry,
+      config,
+      excludeLabs: implementer?.lab ? [implementer.lab] : [],
+      budgetProfile,
+      inFlightByPool,
+      ...auditTierLimits(policy, tier),
+    });
+    return (
+      ranked.find((c) => c.meetsFloor && !isStressed(pools[c.pool])) ??
+      ranked.find((c) => !isHardWalled(pools[c.pool])) ??
+      null
+    );
+  };
+
+  const reasons = [];
+  let decision = null;
+  let targetTier = null;
+  let auditor = null;
+  let auditorPoolStressed = false;
+  let downgradedByStress = false;
+
+  if (explicitAudit) {
+    targetTier = resolveAuditTier("auto", { riskLevel, scope: scopeLevel });
+    reasons.push("Audit explicitly requested.");
+  } else if (policy.mode === "off") {
+    decision = scopeLevel === "small" ? "skip" : "self_check";
+    reasons.push("Cross-family verification is turned off.");
+  } else if (policy.mode === "always") {
+    targetTier = riskLevel === "critical" || scopeLevel === "large" ? "full" : "light";
+    reasons.push("Verification mode is set to always audit.");
+  } else {
+    const gate = matchSmartSkipGate({
+      policy,
+      mode,
+      role,
+      detectedTaskType,
+      risk: riskLevel,
+      scope: scopeLevel,
+      interactive: isInteractive,
+      checksPass,
+      highConfidence,
+    });
+    if (gate) {
+      decision = gate.decision;
+      reasons.push(gate.reason);
+    } else {
+      targetTier = pickSmartAuditTier({ risk: riskLevel, scope: scopeLevel, checksPass, highConfidence });
+      if (riskLevel === "critical" || riskLevel === "high") reasons.push(`${riskLevel} risk.`);
+      if (scopeLevel === "large") reasons.push("Large scope.");
+      if (!highConfidence) reasons.push(`Implementer confidence ${confidence} is not high enough to skip an audit.`);
+    }
+  }
+  if (telemetryCaution) reasons.push("Implementer has a low clean-audit rate in local telemetry.");
+
+  if (targetTier) {
+    const degradeToSelfCheck = (reason) => {
+      decision = "self_check";
+      auditor = null;
+      downgradedByStress = true;
+      reasons.push(reason);
+    };
+    const degradeToLight = (reason) => {
+      targetTier = "light";
+      auditor = pickAuditor("light");
+      downgradedByStress = true;
+      reasons.push(reason);
+    };
+
+    const smart = !explicitAudit && policy.mode !== "always";
+    auditor = pickAuditor(targetTier);
+    auditorPoolStressed = !auditor || isStressed(pools[auditor.pool]);
+
+    if (!auditor) {
+      degradeToSelfCheck("No cross-family auditor with available quota.");
+    } else if (policy.downgradeUnderStress && auditorPoolStressed) {
+      if (targetTier === "full" && (!smart || riskLevel === "critical")) {
+        degradeToLight(`Auditor pool ${auditor.pool} is under quota stress: full audit reduced to light.`);
+      } else if (smart || (!explicitAudit && riskLevel === "low")) {
+        degradeToSelfCheck(`Auditor pool ${auditor.pool} is under quota stress: audit replaced by self-check.`);
+      }
+    } else if (
+      smart &&
+      targetTier === "light" &&
+      (budgetProfile === "pro_saver" || budgetProfile === "api_budget") &&
+      riskLevel !== "critical" &&
+      riskLevel !== "high"
+    ) {
+      degradeToSelfCheck(`Budget profile ${budgetProfile} skips optional light audits.`);
+    }
+    decision ??= `cross_family_${targetTier}`;
+  }
+
+  const shouldAudit = decision === "cross_family_light" || decision === "cross_family_full";
+  const auditTier = shouldAudit ? targetTier : null;
+  const confirmRequired = shouldAudit && !explicitAudit && policy.mode === "smart_confirm";
+  const recommendedAuditor = shouldAudit
+    ? {
+        providerInstanceId: auditor.instanceId,
+        model: auditor.model,
+        label: auditor.label,
+        lab: auditor.lab,
+        pool: auditor.pool,
+        effort: auditor.effort,
+        turnBurn: auditor.turnBurn,
+        effectiveBenchmarkScore: auditor.effectiveBenchmarkScore,
+        reason: auditor.reason,
+        delegateTarget: toDelegateTarget(auditor),
+      }
+    : null;
+
+  return {
+    decision,
+    shouldAudit,
+    confirmRequired,
+    auditTier,
+    policyMode: policy.mode,
+    riskLevel,
+    scope: scopeLevel,
+    interactive: isInteractive,
+    hasAutomatedChecks: checksPass,
+    explicitAudit,
+    implementerConfidence: confidence,
+    highConfidence,
+    auditorPoolStressed,
+    downgradedByStress,
+    estimatedAuditBurn: recommendedAuditor?.turnBurn ?? null,
+    recommendedAuditor,
+    confirmPrompt: confirmRequired
+      ? `Run a ${auditTier} cross-family audit with ${auditor.label} (${auditor.model}@${auditor.effort}, ~${auditor.turnBurn}x burn on ${auditor.pool})? Risk: ${riskLevel}, scope: ${scopeLevel}.`
+      : null,
+    reasons,
+  };
+}
+
 export function buildRoutingPlan({
   task = "",
   taskType = "auto",
@@ -1032,6 +1473,14 @@ export function buildRoutingPlan({
   telemetryOverride = null,
   inFlightByPool = {},
   nowMs = Date.now(),
+  scope = "auto",
+  risk = "auto",
+  interactive = null,
+  hasAutomatedChecks = false,
+  filesChanged = null,
+  verificationMode = null,
+  role = "implementer",
+  excludeLab = null,
 } = {}) {
   const config = configOverride ?? readUserConfig({ t3Home, configPath });
   const benchmarks =
@@ -1087,17 +1536,22 @@ export function buildRoutingPlan({
   const distinctLabs = Array.from(new Set(implRank.ranked.map((r) => r.lab)));
   const otherLabs = topImplLab ? distinctLabs.filter((l) => l !== topImplLab) : [];
 
-  const auditorRank = rankModelsForUseCase({
-    useCase: "debugging_audit",
-    role: "auditor",
-    liveState,
-    benchmarks,
-    telemetry,
-    config,
-    diversityBonusLabs: otherLabs,
-    budgetProfile: resolvedProfile,
-    inFlightByPool,
-  });
+  const policy = resolveVerificationPolicy(benchmarks, config, verificationMode);
+  const rankAuditors = (tier) =>
+    rankModelsForUseCase({
+      useCase: "debugging_audit",
+      role: "auditor",
+      liveState,
+      benchmarks,
+      telemetry,
+      config,
+      diversityBonusLabs: otherLabs,
+      budgetProfile: resolvedProfile,
+      inFlightByPool,
+      ...auditTierLimits(policy, tier),
+    });
+  const auditorRank = rankAuditors("full");
+  const auditorLightRank = rankAuditors("light");
 
   const quickRank = rankModelsForUseCase({
     useCase: "fast_iteration",
@@ -1109,6 +1563,39 @@ export function buildRoutingPlan({
     preferFast: true,
     budgetProfile: resolvedProfile,
     inFlightByPool,
+  });
+
+  // Judge the model that will actually do the work. For audits, `excludeLab` names the lab of the
+  // implementer being audited; otherwise it filters who may implement.
+  const isQuickRole = role === "quick";
+  const workerRank = isQuickRole ? quickRank : implRank;
+  const implementer =
+    role === "auditor" && excludeLab
+      ? (workerRank.ranked.find((c) => c.lab === excludeLab) ?? { lab: excludeLab })
+      : role !== "planner" && excludeLab
+        ? (workerRank.ranked.find((c) => c.lab !== excludeLab) ?? null)
+        : (workerRank.ranked[0] ?? null);
+
+  const verification = evaluateVerificationPolicy({
+    task,
+    mode,
+    role,
+    detectedTaskType,
+    implUseCase: isQuickRole ? "fast_iteration" : implUseCase,
+    implementer,
+    floor: workerRank.floor,
+    liveState,
+    benchmarks,
+    telemetry,
+    config,
+    budgetProfile: resolvedProfile,
+    inFlightByPool,
+    scope,
+    risk,
+    interactive,
+    hasAutomatedChecks,
+    filesChanged,
+    verificationMode,
   });
 
   const newModelsDetected = Array.from(
@@ -1131,7 +1618,9 @@ export function buildRoutingPlan({
     planner: plannerRank.ranked.slice(0, 6),
     implementer: implRank.ranked.slice(0, 6),
     auditor: auditorRank.ranked.slice(0, 6),
+    auditorLight: auditorLightRank.ranked.slice(0, 6),
     quick: quickRank.ranked.slice(0, 6),
+    verification,
   };
 }
 

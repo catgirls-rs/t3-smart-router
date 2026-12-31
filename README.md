@@ -45,7 +45,7 @@ Registered automatically as `t3-smart-router` in `settings.json` (`eagerMcpServe
 
 | Tool | Purpose |
 | --- | --- |
-| `route_recommend` | Returns the ranked `model@effort` pair and a ready-to-use `delegateTarget` for `delegate_task`, plus top fallbacks and pool snapshots. |
+| `route_recommend` | Returns the ranked `model@effort` pair and a ready-to-use `delegateTarget` for `delegate_task`, plus top fallbacks, pool snapshots, and a `verification` verdict. |
 | `quota_status` | Summarizes 5h/session usage, weekly/cycle usage, pace delta, hours to reset, and equalizer adjustments across all active pools. |
 | `route_record_outcome` | Records task success and clean-audit verdicts into `$T3CODE_HOME/smart-router-telemetry.json` for Bayesian re-ranking. |
 | `model_radar_check` | Zero-token scan comparing live provider caches against `data/model-benchmarks.json` to flag new slugs or stale scores. |
@@ -55,11 +55,47 @@ Registered automatically as `t3-smart-router` in `settings.json` (`eagerMcpServe
 ```bash
 t3-route status [--t3-home <path>] [--json]
 t3-route recommend "<task>" [--role planner|implementer|auditor|quick] [--type auto|...] [--profile pro_balanced|pro_saver|max_plan|max_quality|api_budget] [--exclude-lab <lab>] [--json]
+                   [--scope auto|small|medium|large] [--risk auto|low|medium|high|critical] [--interactive] [--checks-pass] [--files <n>]
+                   [--verify auto|smart_confirm|smart|off|always] [--audit-tier auto|light|full]
 t3-route radar [--t3-home <path>] [--json]
 t3-route doctor [--t3-home <path>] [--json]
 t3-route init [--workflows] [--rules] [--no-mcp] [--profile <profile>] [--locale en|es] [--dry-run]
 t3-route uninstall [--workflows] [--rules] [--t3-home <path>]
 ```
+
+## Smart Adaptive Verification
+
+Auditing every change with a second model family wastes quota. `route_recommend` returns a `verification` verdict, computed locally with zero tokens, that says whether an audit is worth it:
+
+| `decision` | Meaning |
+| --- | --- |
+| `skip` | No verification beyond normal work: small, quick, or already covered by passing checks. |
+| `self_check` | The implementer runs local checks, or the user reviews live. No auditor is spawned. |
+| `cross_family_light` | Diff-only audit by another lab, effort capped at `medium`. |
+| `cross_family_full` | Deep adversarial audit by another lab, effort capped at `high`. |
+
+The verdict combines task risk and scope (detected in English and Spanish), whether the session is interactive, whether checks pass, and confidence in the implementer (benchmark margin over the floor plus local telemetry).
+
+| Mode | Behavior |
+| --- | --- |
+| `smart_confirm` (default) | Audits only when warranted and asks the user before spending audit quota (`confirmRequired: true`, `confirmPrompt`). |
+| `smart` | Same decisions, without asking. |
+| `off` | No audits unless the task explicitly asks for one. |
+| `always` | Audits every task: `full` for critical risk or large scope, otherwise `light`. |
+
+- **Explicit requests win.** Asking for an audit, code review, or second opinion runs one in any mode, without a confirmation prompt.
+- **Quota stress.** When the auditor's pool reaches `70%` of its 5h window or `85%` weekly, light audits become `self_check` and critical full audits become `light`. The weekly limit is ignored in the expiry-harvest window (reset within 28h), when leftover quota would be lost anyway. With no usable cross-family auditor, the verdict is `self_check`.
+- **Saver profiles.** `pro_saver` and `api_budget` skip optional light audits on low/medium risk.
+- **Pins win over caps.** A model listed in `forcedEfforts` keeps its pinned effort even in a light audit.
+
+Optional `route_recommend` inputs (CLI flag in parentheses): `scope` (`--scope`), `risk` (`--risk`), `interactive` (`--interactive`), `hasAutomatedChecks` (`--checks-pass`), `filesChanged` (`--files`), `verificationMode` (`--verify`), and, for `role: "auditor"`, `auditTier` (`--audit-tier`). Without `auditTier`, auditor routes use `light` unless risk is high/critical or scope is large.
+
+```bash
+t3-route recommend "Rotate the JWT signing secret in production"
+t3-route recommend "Audit the diff" --role auditor --exclude-lab anthropic --audit-tier light
+```
+
+Set defaults under `verification` in the user config. See [docs/BENCHMARKS.md](./docs/BENCHMARKS.md#smart-adaptive-verification) for the exact rules.
 
 ## 5 Budget Profiles
 
@@ -92,6 +128,13 @@ Keep personal preferences out of the repo defaults. See [`examples/smart-router.
     "debugging_audit": 80,
     "fast_iteration": 70
   },
+  "verification": {
+    "mode": "smart_confirm",
+    "lightAuditMaxEffort": "medium",
+    "fullAuditMaxEffort": "high",
+    "auditorPoolStress5h": 70,
+    "auditorPoolStressWeekly": 85
+  },
   "staleAfterDays": 7
 }
 ```
@@ -101,6 +144,7 @@ Keep personal preferences out of the repo defaults. See [`examples/smart-router.
 - `disabledInstances`: skip whole provider instances (e.g., `"claude-personal"`).
 - `poolRules`: restrict or weight specific pools (wildcards like `"*:3p"` supported) with `allowedRoles`, `allowedUseCases`, `maxEffort`, `maxParallel`, and `capacityWeight`. Built-in defaults keep `"*:3p"` conservative (`capacityWeight: 0.45`, `maxParallel: 1`) without blocking Antigravity-only setups.
 - `roleFloors`: override minimum effective benchmark score per task type before falling back.
+- `verification`: audit policy (`mode`, confidence thresholds, `skip*` toggles, per-tier effort caps, and quota-stress limits). Omitted or invalid keys use the defaults.
 - `staleAfterDays`: days before `model-radar` treats benchmark data as stale (default `7`).
 
 In addition, the MCP server tracks short-lived in-memory **in-flight burst leases** to spread parallel `delegate_task` calls across pools before provider caches refresh, and `route_record_outcome` supports `failureType: "quality" | "quota" | "infra"` (auto-detected from `reason` when omitted) so quota/rate-limit walls never penalize model quality scores.
@@ -116,7 +160,7 @@ The router scans every `*.json` file in `$T3CODE_HOME/caches/` where `driver` an
 
 ## Durable Workflows (`--workflows`)
 
-1. **`tri-model-delivery`** (`full`, `quick`, `audit` modes) — dynamically routes planner, implementer, and a **cross-family adversarial auditor**, pauses for human approval via `ask()` in `full` mode, passes canonical `[{ id, value }]` effort options, and records telemetry.
+1. **`tri-model-delivery`** (`full`, `quick`, `audit` modes) — dynamically routes planner, implementer, and, when the verification policy calls for it, a **cross-family auditor**. In `full` mode it pauses for plan approval via `ask()`, where you can also approve with or without an audit; under `smart_confirm` it asks again before spending audit quota (light, full, or skip). Light audits read only the diff. Optional payload fields: `verification`, `scope`, `risk`, `interactive`. It passes canonical `[{ id, value }]` effort options, and records telemetry.
 2. **`model-radar`** (`every("24 hours")`) — skips at **0 tokens** when no new model slugs exist and benchmarks are newer than `staleAfterDays` (`7`). Otherwise researches public benchmarks and asks before writing `active` or `canary` updates.
 
 > **Why phase-based routing?** Switching models mid-thread invalidates prompt caches (50k–200k tokens). Routing per workflow phase or subtask (`delegate_task`) keeps prompt caching intact.

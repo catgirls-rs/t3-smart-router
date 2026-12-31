@@ -71,3 +71,34 @@ Total adjustment is clamped to `[-18, +14]` (except hard walls at `-60`).
 
 - **Bayesian telemetry:** adjusts by `clamp((0.65 × (successRate - 0.85) + 0.35 × (auditCleanRate - 0.75)) × 18, -8, +5)` using a prior weight of `3` runs.
 - **Cross-family auditor diversity:** awards `+6` to labs different from the implementer's lab so audits avoid correlated blind spots.
+
+## Smart Adaptive Verification
+
+Defaults live in `defaultVerificationPolicy` (`data/model-benchmarks.json`) and can be overridden with `verification` in `smart-router.config.json`.
+
+**Implementer confidence** starts at `effectiveBenchmarkScore` and is adjusted:
+
+- `-6` when at least 2 audits are recorded and the clean rate is below `0.8` (also blocks high confidence)
+- `+2` when at least 3 runs are recorded with success `>= 90%` and clean audits `>= 85%` (or no audits yet)
+- `-8` for canary models and `-10` below the role floor
+
+High confidence requires a score `>= 84`, a margin `>= 5` over the floor, and no canary, below-floor, or clean-rate warning.
+
+**Smart mode decisions**, first match wins:
+
+| Condition | Decision |
+| --- | --- |
+| Quick mode or `fast_iteration`, risk not critical | `skip` |
+| Interactive, risk not critical, scope not large | `self_check` |
+| Small scope, low/medium risk | `skip` |
+| Small scope, high risk, high confidence, checks pass | `self_check` |
+| High confidence, scope not large, low/medium risk | `skip` if checks pass, else `self_check` |
+| Checks pass, scope not large, low/medium risk | `skip` |
+| Critical risk | `full` (`light` if small and checks pass) |
+| Large scope | `full` if high risk, else `light` |
+| High risk | `light` if high confidence, else `full` |
+| Anything else (low confidence, medium scope) | `light` |
+
+**Audit tiers** cap the auditor's effort: `light` at `medium`, `full` at `high`. User pins in `forcedEfforts` take precedence.
+
+**Quota stress** applies when the auditor's pool is at `5h >= 70%` or `weekly >= 85%`; the weekly limit does not apply during expiry harvest. An unstressed auditor that clears the floor is always preferred. If none exists, `light` becomes `self_check`, and `full` becomes `light` for critical risk or `self_check` otherwise. Hard-walled pools are never used for audits. Explicitly requested audits only drop from `full` to `light`, unless every cross-family pool is hard-walled. In `always` mode, stress turns `full` into `light` and low-risk `light` into `self_check`.
