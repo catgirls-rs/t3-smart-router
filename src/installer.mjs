@@ -11,6 +11,7 @@ import {
   resolveT3Home,
   scanModelRadar,
 } from "./router-engine.mjs";
+import { readJson, readJsonFile } from "./shared-state.mjs";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(MODULE_DIR, "..");
@@ -49,12 +50,20 @@ function getGlobalRuleTargets(homeDir) {
   ];
 }
 
-function hasManagedBlock(filePath) {
-  if (!fs.existsSync(filePath)) return false;
-  const text = fs.readFileSync(filePath, "utf8");
+function findManagedBlock(text) {
   const start = text.indexOf(RULES_START_MARKER);
   const end = text.indexOf(RULES_END_MARKER);
-  return start !== -1 && end !== -1 && end > start;
+  const malformed = (start !== -1 || end !== -1) && (
+    start === -1 || end <= start ||
+    start !== text.lastIndexOf(RULES_START_MARKER) || end !== text.lastIndexOf(RULES_END_MARKER)
+  );
+  return { start, end, malformed };
+}
+
+function hasManagedBlock(filePath) {
+  if (!fs.existsSync(filePath)) return false;
+  const { start, malformed } = findManagedBlock(fs.readFileSync(filePath, "utf8"));
+  return !malformed && start !== -1;
 }
 
 function upsertManagedBlock(filePath, block, { dryRun = false } = {}) {
@@ -62,9 +71,9 @@ function upsertManagedBlock(filePath, block, { dryRun = false } = {}) {
   let mode = "create";
   if (fs.existsSync(filePath)) {
     const existing = fs.readFileSync(filePath, "utf8");
-    const start = existing.indexOf(RULES_START_MARKER);
-    const end = existing.indexOf(RULES_END_MARKER);
-    if (start !== -1 && end !== -1 && end > start) {
+    const { start, end, malformed } = findManagedBlock(existing);
+    if (malformed) return "skipped";
+    if (start !== -1) {
       const afterEnd = end + RULES_END_MARKER.length;
       next = `${existing.slice(0, start)}${block}${existing.slice(afterEnd)}`;
       mode = "update";
@@ -87,9 +96,9 @@ function upsertManagedBlock(filePath, block, { dryRun = false } = {}) {
 function removeManagedBlock(filePath) {
   if (!fs.existsSync(filePath)) return null;
   const existing = fs.readFileSync(filePath, "utf8");
-  const start = existing.indexOf(RULES_START_MARKER);
-  const end = existing.indexOf(RULES_END_MARKER);
-  if (start === -1 || end === -1 || end <= start) return null;
+  const { start, end, malformed } = findManagedBlock(existing);
+  if (malformed) return "skipped";
+  if (start === -1) return null;
 
   const before = existing.slice(0, start).replace(/[ \t]+\n*$/, "").trimEnd();
   const after = existing.slice(end + RULES_END_MARKER.length).replace(/^\r?\n+/, "");
@@ -108,12 +117,15 @@ function removeManagedBlock(filePath) {
   return "stripped";
 }
 
-function readJsonOrNull(filePath) {
+function readSettings(filePath) {
   try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch {
-    return null;
+    const settings = readJsonFile(filePath);
+    if (settings && typeof settings === "object" && !Array.isArray(settings)) return settings;
+  } catch (error) {
+    if (error.code === "ENOENT" && !fs.lstatSync(filePath, { throwIfNoEntry: false })) return null;
+    throw new Error(`Cannot read ${filePath}. Expected a valid JSON object.`, { cause: error });
   }
+  throw new Error(`Cannot read ${filePath}. Expected a valid JSON object.`);
 }
 
 function writeJsonAtomic(filePath, value) {
@@ -145,9 +157,9 @@ export function installToT3({
   const resolvedLocale = locale === "es" ? "es" : "en";
 
   const actions = [];
-  const existingSettings = readJsonOrNull(settingsPath);
-  const settings = existingSettings && typeof existingSettings === "object" ? { ...existingSettings } : {};
-  const settingsExisted = fs.existsSync(settingsPath);
+  const existingSettings = readSettings(settingsPath);
+  const settings = existingSettings ?? {};
+  const settingsExisted = existingSettings !== null;
 
   if (installMcp) {
     const mcpServers =
@@ -240,9 +252,14 @@ export function installToT3({
   }
 
   const ruleFiles = [];
+  const warnings = [];
   if (installRules) {
     for (const target of getGlobalRuleTargets(homeDir)) {
       const mode = upsertManagedBlock(target.path, GLOBAL_RULES_CONTENT, { dryRun });
+      if (mode === "skipped") {
+        warnings.push(`Skipped ${target.path} because its t3-smart-router markers are malformed.`);
+        continue;
+      }
       ruleFiles.push({ label: target.label, path: target.path, mode });
       actions.push(`${mode === "create" ? "Create" : mode === "update" ? "Update" : "Append"} global rule block in ${target.path}`);
     }
@@ -262,6 +279,7 @@ export function installToT3({
     rulesInstalled: installRules,
     ruleFiles,
     actions,
+    warnings,
   };
 }
 
@@ -270,28 +288,26 @@ export function uninstallFromT3({ t3Home, homeDir, removeWorkflows = false, remo
   const settingsPath = path.join(home, "userdata", "settings.json");
   const workflowsDir = path.join(home, "workflows");
   const actions = [];
+  const warnings = [];
 
-  if (fs.existsSync(settingsPath)) {
-    const existing = readJsonOrNull(settingsPath);
-    if (existing && typeof existing === "object") {
-      const next = { ...existing };
-      let changed = false;
-      if (next.mcpServers && typeof next.mcpServers === "object" && MCP_SERVER_NAME in next.mcpServers) {
-        const mcpServers = { ...next.mcpServers };
-        delete mcpServers[MCP_SERVER_NAME];
-        next.mcpServers = mcpServers;
-        changed = true;
-        actions.push(`Removed mcpServers.${MCP_SERVER_NAME} from ${settingsPath}`);
-      }
-      if (Array.isArray(next.eagerMcpServers) && next.eagerMcpServers.includes(MCP_SERVER_NAME)) {
-        next.eagerMcpServers = next.eagerMcpServers.filter((name) => name !== MCP_SERVER_NAME);
-        changed = true;
-        actions.push(`Removed ${MCP_SERVER_NAME} from eagerMcpServers`);
-      }
-      if (changed) {
-        fs.copyFileSync(settingsPath, `${settingsPath}.bak`);
-        writeJsonAtomic(settingsPath, next);
-      }
+  const settings = readSettings(settingsPath);
+  if (settings) {
+    let changed = false;
+    if (settings.mcpServers && typeof settings.mcpServers === "object" && MCP_SERVER_NAME in settings.mcpServers) {
+      const mcpServers = { ...settings.mcpServers };
+      delete mcpServers[MCP_SERVER_NAME];
+      settings.mcpServers = mcpServers;
+      changed = true;
+      actions.push(`Removed mcpServers.${MCP_SERVER_NAME} from ${settingsPath}`);
+    }
+    if (Array.isArray(settings.eagerMcpServers) && settings.eagerMcpServers.includes(MCP_SERVER_NAME)) {
+      settings.eagerMcpServers = settings.eagerMcpServers.filter((name) => name !== MCP_SERVER_NAME);
+      changed = true;
+      actions.push(`Removed ${MCP_SERVER_NAME} from eagerMcpServers`);
+    }
+    if (changed) {
+      fs.copyFileSync(settingsPath, `${settingsPath}.bak`);
+      writeJsonAtomic(settingsPath, settings);
     }
   }
 
@@ -311,13 +327,15 @@ export function uninstallFromT3({ t3Home, homeDir, removeWorkflows = false, remo
   if (removeRules) {
     for (const target of getGlobalRuleTargets(homeDir)) {
       const outcome = removeManagedBlock(target.path);
-      if (outcome) {
+      if (outcome === "skipped") {
+        warnings.push(`Skipped ${target.path} because its t3-smart-router markers are malformed.`);
+      } else if (outcome) {
         actions.push(`${outcome === "deleted" ? "Deleted" : "Removed managed block from"} ${target.path}`);
       }
     }
   }
 
-  return { ok: true, t3Home: home, actions };
+  return { ok: true, t3Home: home, actions, warnings };
 }
 
 export function runDoctor({ t3Home, homeDir } = {}) {
@@ -350,17 +368,25 @@ export function runDoctor({ t3Home, homeDir } = {}) {
   });
 
   const settingsPath = path.join(home, "userdata", "settings.json");
-  const settings = readJsonOrNull(settingsPath);
-  const mcpRegistered = Boolean(settings?.mcpServers?.[MCP_SERVER_NAME]?.enabled);
+  const settings = readJson(settingsPath, null);
+  const registration = settings?.mcpServers?.[MCP_SERVER_NAME];
+  const mcpRegistered = Boolean(registration?.enabled);
+  const scriptPath = registration?.transport?.args?.[0];
+  const hasScriptPath = typeof scriptPath === "string" && scriptPath.trim().length > 0;
+  const scriptExists = mcpRegistered && hasScriptPath && fs.existsSync(scriptPath);
   const isEager = Array.isArray(settings?.eagerMcpServers) && settings.eagerMcpServers.includes(MCP_SERVER_NAME);
+  let mcpDetail = fs.existsSync(settingsPath)
+    ? "Not registered yet (run: t3-route init)"
+    : `settings.json not found at ${settingsPath}`;
+  if (mcpRegistered) {
+    if (scriptExists) mcpDetail = `Registered (eager=${isEager})`;
+    else if (hasScriptPath) mcpDetail = `Registered MCP script missing at ${scriptPath}`;
+    else mcpDetail = `No MCP script path in ${settingsPath}`;
+  }
   checks.push({
     name: "mcp-registration",
-    ok: mcpRegistered,
-    detail: !fs.existsSync(settingsPath)
-      ? `settings.json not found at ${settingsPath}`
-      : mcpRegistered
-        ? `Registered (eager=${isEager})`
-        : `Not registered yet (run: t3-route init)`,
+    ok: scriptExists,
+    detail: mcpDetail,
   });
 
   const workflowsDir = path.join(home, "workflows");
@@ -383,17 +409,22 @@ export function runDoctor({ t3Home, homeDir } = {}) {
   });
 
   const configPath = path.join(home, "smart-router.config.json");
-  const configExists = fs.existsSync(configPath);
-  const config = readUserConfig({ t3Home: home });
-  const forcedCount = Object.keys(config.forcedEfforts ?? {}).length;
-  const verificationDetail = `verification=${config.verification?.mode ?? "smart_confirm"}`;
-  checks.push({
-    name: "user-config",
-    ok: true,
-    detail: configExists
-      ? `profile=${config.budgetProfile ?? "pro_balanced"}, forcedEfforts=${forcedCount}, disabledModels=${config.disabledModels.length}, ${verificationDetail}`
-      : `Using built-in defaults (no ${configPath} yet), ${verificationDetail}`,
-  });
+  const configCheck = { name: "user-config", ok: true };
+  const defaultVerification = DEFAULT_VERIFICATION_POLICY.mode;
+  try {
+    const config = readUserConfig({ configPath, strict: true });
+    const forcedCount = Object.keys(config.forcedEfforts).length;
+    const verification = config.verification.mode ?? defaultVerification;
+    configCheck.detail = `profile=${config.budgetProfile ?? "pro_balanced"}, forcedEfforts=${forcedCount}, disabledModels=${config.disabledModels.length}, verification=${verification}`;
+  } catch (error) {
+    if (error.code === "ENOENT" && !fs.lstatSync(configPath, { throwIfNoEntry: false })) {
+      configCheck.detail = `Using built-in defaults (no ${configPath} yet), verification=${defaultVerification}`;
+    } else {
+      configCheck.ok = false;
+      configCheck.detail = `Cannot read config at ${configPath}. Using built-in defaults.`;
+    }
+  }
+  checks.push(configCheck);
 
   const benchmarks = readBenchmarks({ t3Home: home });
   const radar = scanModelRadar({ t3Home: home, liveStateOverride: live, benchmarksOverride: benchmarks });

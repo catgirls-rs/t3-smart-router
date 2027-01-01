@@ -31,6 +31,8 @@ node ./bin/t3-route.mjs init --workflows --rules
 
 Passing `--rules` adds a small, marker-fenced auto-routing block to `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, and `~/.gemini/GEMINI.md` (scoped to activate only when `t3-smart-router` MCP tools are available in the session), while the MCP server also advertises routing guidance via `initialize.instructions`. Together, your orchestrator automatically calls `route_recommend` -> `delegate_task` without needing manual prompt reminders.
 
+If a rule file has unmatched, reversed, or repeated markers, `init --rules` and `uninstall --rules` skip it and warn with the file path.
+
 Check your setup (read-only):
 
 ```bash
@@ -39,9 +41,12 @@ node ./bin/t3-route.mjs status
 node ./bin/t3-route.mjs recommend "Build responsive catalog modal" --role implementer
 ```
 
+`doctor` warns if the router config is unreadable or the registered MCP script is missing. Its exit status still depends on the Node version, T3 home, and provider caches.
+
 To use the CLI from anywhere, run `npm link` inside the repo (or install globally once published) so `t3-route` and `t3-smart-router-mcp` are on your `PATH`.
 
 > **Safe install:** `init` writes a backup at `$T3CODE_HOME/userdata/settings.json.bak`, preserves all existing MCP servers and settings, and only creates `$T3CODE_HOME/smart-router.config.json` if it does not already exist. Use `--dry-run` to preview changes first.
+> `init` and `uninstall` require any existing `settings.json` to be a valid JSON object, with or without a UTF-8 BOM. Invalid settings stop the command before it makes changes, including during `init --dry-run`.
 
 ## 4 MCP Tools
 
@@ -110,6 +115,8 @@ t3-route doctor [--t3-home <path>] [--json]
 t3-route init [--workflows] [--rules] [--no-mcp] [--profile <profile>] [--locale en|es] [--dry-run]
 t3-route uninstall [--workflows] [--rules] [--t3-home <path>]
 ```
+
+Options that take a value require one before the next flag. The CLI exits with an error for missing values or invalid choices.
 
 ## Smart Adaptive Verification
 

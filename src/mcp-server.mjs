@@ -18,6 +18,7 @@ import {
   resolveVerificationPolicy,
   RISK_LEVELS,
   routeWarnings,
+  ROUTING_ROLES,
   scanModelRadar,
   SCOPE_LEVELS,
   toDelegateTarget,
@@ -69,7 +70,7 @@ export const TOOLS = [
         task: { type: "string", description: "Concrete description of the task to perform or delegate." },
         role: {
           type: "string",
-          enum: ["planner", "implementer", "auditor", "quick"],
+          enum: ROUTING_ROLES,
           description: "Subtask role (default: implementer).",
         },
         taskType: {
@@ -275,7 +276,7 @@ function handleRouteRecommend(args = {}, opts = {}) {
   if (!task.trim()) {
     throw new Error("The 'task' field is required.");
   }
-  const role = ["planner", "implementer", "auditor", "quick"].includes(args.role)
+  const role = ROUTING_ROLES.includes(args.role)
     ? args.role
     : "implementer";
   const mode = ["full", "quick", "audit"].includes(args.mode) ? args.mode : "full";

@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveAreaScore } from "./area-scores.mjs";
-import { readJson as safeReadJson, withFileLock, writeJson as safeWriteJson } from "./shared-state.mjs";
+import { readJson as safeReadJson, readJsonFile, withFileLock, writeJson as safeWriteJson } from "./shared-state.mjs";
 
 export { calibrateBenchmarks, resolveAreaScore } from "./area-scores.mjs";
 
@@ -64,6 +64,8 @@ export const BUDGET_PROFILES = [
   "max_quality",
   "api_budget",
 ];
+
+export const ROUTING_ROLES = ["planner", "implementer", "auditor", "quick"];
 
 const STANDARD_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
@@ -243,8 +245,12 @@ function isPercent(value) {
   return Number.isFinite(value) && value >= 0 && value <= 100;
 }
 
-export function readUserConfig({ t3Home, configPath } = {}) {
-  const raw = safeReadJson(resolveConfigPath({ t3Home, configPath }), {});
+export function readUserConfig({ t3Home, configPath, strict = false } = {}) {
+  const filePath = resolveConfigPath({ t3Home, configPath });
+  const raw = strict ? readJsonFile(filePath) : safeReadJson(filePath, {});
+  if (strict && (!raw || typeof raw !== "object" || Array.isArray(raw))) {
+    throw new Error(`Expected a JSON object in ${filePath}.`);
+  }
   if (!raw || typeof raw !== "object") return {};
   return {
     budgetProfile: typeof raw.budgetProfile === "string" ? raw.budgetProfile : undefined,
