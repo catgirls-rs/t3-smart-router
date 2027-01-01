@@ -17,9 +17,11 @@ import {
   resolveVerificationPolicy,
   RISK_LEVELS,
   routeWarnings,
+  ROUTING_ROLES,
   scanModelRadar,
   SCOPE_LEVELS,
   toDelegateTarget,
+  USE_CASES,
   VERIFICATION_MODES,
   weeklyPace,
 } from "../src/router-engine.mjs";
@@ -28,27 +30,33 @@ const VERSION = "0.5.0";
 const args = process.argv.slice(2);
 const cmd = args[0] ?? "--help";
 
-function getFlag(name, fallback = null) {
-  const idx = args.indexOf(name);
-  if (idx === -1 || idx + 1 >= args.length) return fallback;
-  return args[idx + 1];
+function getFlag(name, fallback = null, choices) {
+  const first = args.indexOf(name);
+  if (first === -1) return fallback;
+  const expected = choices ? ` Expected one of ${choices.join("|")}.` : "";
+  for (let index = first; index !== -1; index = args.indexOf(name, index + 1)) {
+    const value = args[index + 1];
+    if (!value || value.startsWith("--")) {
+      console.error(`Missing value for ${name}.${expected}`);
+      process.exit(1);
+    }
+    if (choices && !choices.includes(value)) {
+      console.error(`Invalid ${name} value: ${value}.${expected}`);
+      process.exit(1);
+    }
+  }
+  return args[first + 1];
 }
 
 function getChoiceFlag(name, choices) {
-  if (!args.includes(name)) return "auto";
-  const value = getFlag(name);
-  if (value !== "auto" && !choices.includes(value)) {
-    console.error(`Invalid ${name} value: ${value ?? "(missing)"}. Expected: auto|${choices.join("|")}`);
-    process.exit(1);
-  }
-  return value;
+  return getFlag(name, "auto", ["auto", ...choices]);
 }
 
 function getFilesFlag() {
   if (!args.includes("--files")) return null;
   const raw = getFlag("--files");
-  if (!/^\d+$/.test(raw ?? "")) {
-    console.error(`Invalid --files value: ${raw ?? "(missing)"}. Expected a non-negative integer.`);
+  if (!/^\d+$/.test(raw)) {
+    console.error(`Invalid --files value: ${raw}. Expected a non-negative integer.`);
     process.exit(1);
   }
   return Number(raw);
@@ -56,9 +64,10 @@ function getFilesFlag() {
 
 function getFailedFlag() {
   if (!args.includes("--failed")) return null;
-  const match = /^([^@\s]+)@([a-z]+)$/.exec(getFlag("--failed") ?? "");
+  const raw = getFlag("--failed");
+  const match = /^([^@\s]+)@([a-z]+)$/.exec(raw);
   if (!match) {
-    console.error(`Invalid --failed value: ${getFlag("--failed") ?? "(missing)"}. Expected model@effort.`);
+    console.error(`Invalid --failed value: ${raw}. Expected model@effort.`);
     process.exit(1);
   }
   return { model: match[1], effort: match[2] };
@@ -78,14 +87,14 @@ function runInstaller(operation, options) {
 }
 
 const asJson = args.includes("--json");
-const t3Home = getFlag("--t3-home", undefined);
+const t3Home = getFlag("--t3-home");
 
 function showHelp() {
   console.log(`t3-smart-router v${VERSION}
 
 Usage:
   t3-route status [--t3-home <path>] [--json]
-  t3-route recommend "<task>" [--role planner|implementer|auditor|quick] [--type auto|...] [--profile ${BUDGET_PROFILES.join("|")}] [--exclude-lab <lab>] [--complexity ${COMPLEXITY_LEVELS.join("|")}] [--failed <model@effort>] [verification flags] [--t3-home <path>] [--json]
+  t3-route recommend "<task>" [--role ${ROUTING_ROLES.join("|")}] [--type auto|...] [--profile ${BUDGET_PROFILES.join("|")}] [--exclude-lab <lab>] [--complexity ${COMPLEXITY_LEVELS.join("|")}] [--failed <model@effort>] [verification flags] [--t3-home <path>] [--json]
   t3-route radar [--t3-home <path>] [--json]
   t3-route doctor [--t3-home <path>] [--json]
   t3-route init [--workflows] [--rules] [--no-mcp] [--profile <profile>] [--locale en|es] [--dry-run] [--t3-home <path>] [--json]
@@ -145,8 +154,8 @@ if (cmd === "init") {
     installWorkflows: args.includes("--workflows"),
     installMcp: !args.includes("--no-mcp"),
     installRules: args.includes("--rules"),
-    budgetProfile: getFlag("--profile", "pro_balanced"),
-    locale: getFlag("--locale", "en"),
+    budgetProfile: getFlag("--profile", "pro_balanced", BUDGET_PROFILES),
+    locale: getFlag("--locale", "en", ["en", "es"]),
     dryRun: args.includes("--dry-run"),
   });
   if (asJson) {
@@ -236,18 +245,15 @@ if (cmd === "recommend") {
     showHelp();
     process.exit(1);
   }
-  const config = readUserConfig({ t3Home });
-  const role = getFlag("--role", "implementer");
-  const taskType = getFlag("--type", "auto");
-  const budgetProfile = getFlag("--profile", config.budgetProfile ?? "pro_balanced");
-  const excludeLab = getFlag("--exclude-lab", null);
+  const role = getFlag("--role", "implementer", ROUTING_ROLES);
+  const taskType = getChoiceFlag("--type", USE_CASES);
+  const profile = getFlag("--profile", null, BUDGET_PROFILES);
+  const excludeLab = getFlag("--exclude-lab");
+  const requestedAuditTier = getChoiceFlag("--audit-tier", AUDIT_TIERS);
 
-  const plan = buildRoutingPlan({
-    t3Home,
+  const options = {
     task,
     taskType,
-    budgetProfile,
-    configOverride: config,
     role,
     excludeLab,
     scope: getChoiceFlag("--scope", SCOPE_LEVELS),
@@ -258,9 +264,15 @@ if (cmd === "recommend") {
     verificationMode: getChoiceFlag("--verify", VERIFICATION_MODES),
     complexity: getChoiceFlag("--complexity", COMPLEXITY_LEVELS),
     failedAttempt: getFailedFlag(),
+  };
+  const config = readUserConfig({ t3Home });
+  const plan = buildRoutingPlan({
+    ...options,
+    t3Home,
+    budgetProfile: profile ?? config.budgetProfile ?? "pro_balanced",
+    configOverride: config,
   });
   const { verification } = plan;
-  const requestedAuditTier = getChoiceFlag("--audit-tier", AUDIT_TIERS);
   const auditTier = role === "auditor" ? resolveAuditTier(requestedAuditTier, verification) : null;
   let list =
     auditTier === "light"

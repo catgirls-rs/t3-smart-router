@@ -65,6 +65,8 @@ export const BUDGET_PROFILES = [
   "api_budget",
 ];
 
+export const ROUTING_ROLES = ["planner", "implementer", "auditor", "quick"];
+
 const STANDARD_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 export const VERIFICATION_MODES = ["smart_confirm", "smart", "off", "always"];

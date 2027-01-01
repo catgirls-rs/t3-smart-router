@@ -13,7 +13,7 @@ import {
   runDoctor,
   uninstallFromT3,
 } from "../src/installer.mjs";
-import { readUserConfig } from "../src/router-engine.mjs";
+import { BUDGET_PROFILES, readUserConfig, USE_CASES } from "../src/router-engine.mjs";
 
 const CLI_BIN = fileURLToPath(new URL("../bin/t3-route.mjs", import.meta.url));
 
@@ -319,5 +319,67 @@ test("init and uninstall print a warning for a rule file they skip", (t) => {
     assert.equal(jsonResult.status, 0, jsonResult.stderr);
     assert.ok(JSON.parse(jsonResult.stdout).warnings.some((warning) => warning.includes(rulePath)));
     assert.equal(fs.readFileSync(rulePath, "utf8"), original);
+  }
+});
+
+for (const command of ["init", "uninstall"]) {
+  test(`${command} rejects a missing --t3-home value before making changes`, (t) => {
+    const homes = makeInstallerHomes(t);
+    installToT3({ ...homes, installRules: true, installWorkflows: true });
+    const t3Before = snapshotHome(homes.t3Home);
+    const homeBefore = snapshotHome(homes.homeDir);
+
+    for (const flags of [
+      ["--t3-home"],
+      ["--t3-home", "--json"],
+      ["--t3-home", homes.t3Home, "--t3-home"],
+      ["--t3-home", ""],
+    ]) {
+      const result = runCli(homes, command, "--workflows", "--rules", ...flags);
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /--t3-home/);
+      assert.deepEqual(snapshotHome(homes.t3Home), t3Before);
+      assert.deepEqual(snapshotHome(homes.homeDir), homeBefore);
+    }
+  });
+}
+
+for (const [command, flag, invalid, choices] of [
+  ["recommend", "--role", "audtior", ["planner", "implementer", "auditor", "quick"]],
+  ["recommend", "--type", "backend", ["auto", ...USE_CASES]],
+  ["recommend", "--profile", "balanced", BUDGET_PROFILES],
+  ["init", "--profile", "balanced", BUDGET_PROFILES],
+  ["init", "--locale", "fr", ["en", "es"]],
+]) {
+  test(`${command} validates ${flag} and lists its allowed values`, (t) => {
+    const homes = makeInstallerHomes(t);
+    const t3Before = snapshotHome(homes.t3Home);
+    const homeBefore = snapshotHome(homes.homeDir);
+    const args = command === "recommend" ? [command, "Build an API"] : [command, "--workflows", "--rules"];
+
+    for (const flags of [[flag, invalid], [flag], [flag, "--json"], [flag, choices[0], flag, invalid]]) {
+      const result = runCli(homes, ...args, ...flags);
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.stdout, "");
+      assert.ok(result.stderr.includes(flag));
+      assert.ok(result.stderr.includes(choices.join("|")));
+      assert.deepEqual(snapshotHome(homes.t3Home), t3Before);
+      assert.deepEqual(snapshotHome(homes.homeDir), homeBefore);
+    }
+
+    const valid = runCli(homes, ...args, flag, choices.at(-1), "--json");
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.doesNotThrow(() => JSON.parse(valid.stdout));
+  });
+}
+
+test("recommend rejects a missing --exclude-lab value", (t) => {
+  const homes = makeInstallerHomes(t);
+  for (const flags of [["--exclude-lab"], ["--exclude-lab", "--json"]]) {
+    const result = runCli(homes, "recommend", "Build an API", ...flags);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /--exclude-lab/);
   }
 });

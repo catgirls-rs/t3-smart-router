@@ -114,6 +114,8 @@ t3-route init [--workflows] [--rules] [--no-mcp] [--profile <profile>] [--locale
 t3-route uninstall [--workflows] [--rules] [--t3-home <path>]
 ```
 
+Options that take a value require one before the next flag. The CLI exits with an error for missing values or invalid choices.
+
 ## Smart Adaptive Verification
 
 Auditing every change with a second model family wastes quota. `route_recommend` returns a `verification` verdict, computed locally with zero tokens, that says whether an audit is worth it:
