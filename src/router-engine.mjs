@@ -124,16 +124,25 @@ function stepDownEffort(eff, steps = 1) {
   return STANDARD_EFFORTS[Math.max(0, effortIndex(eff) - steps)];
 }
 
-function isExpiryHarvestWindow(pool) {
-  return Boolean(
-    pool &&
-      pool.available &&
-      pool.hoursToWeeklyReset !== null &&
-      pool.hoursToWeeklyReset > 0 &&
-      pool.hoursToWeeklyReset <= 28 &&
-      pool.weeklyUsed < 92 &&
-      pool.fiveHourUsed < 82,
-  );
+// This close to the weekly wall, one heavy task can hit it.
+const WEEKLY_NEARLY_SPENT = 92;
+// People on these profiles asked to save, so a surplus never raises their effort cap.
+const SAVER_PROFILES = new Set(["pro_saver", "api_budget"]);
+
+/**
+ * Weekly quota left compared with weekly time left. Above 1, quota will be left over at the reset;
+ * below 1, it runs out early. Null when the reset time is unknown.
+ */
+export function weeklyPace(pool) {
+  if (typeof pool?.elapsedWeeklyPct !== "number" || typeof pool.hoursToWeeklyReset !== "number") return null;
+  const remaining = 100 - pool.weeklyUsed;
+  let ratio = round2(remaining / Math.max(100 - pool.elapsedWeeklyPct, 1));
+  if (pool.weeklyUsed >= WEEKLY_NEARLY_SPENT) ratio = Math.min(ratio, 1);
+  return {
+    ratio,
+    status: ratio > 1.15 ? "spend_more" : ratio < 0.87 ? "slow_down" : "on_track",
+    perDayPct: round1(remaining / Math.max(pool.hoursToWeeklyReset / 24, 1)),
+  };
 }
 
 function safeReadJson(filePath, fallback) {
@@ -866,37 +875,30 @@ export function computeQuotaAdjustment(pool, avgWeeklyUsed, poolRule = {}) {
   if (pool.fiveHourUsed >= 85) fiveHourPenalty = -12;
   else if (pool.fiveHourUsed >= 70) fiveHourPenalty = -5;
 
-  const imbalance = pool.weeklyUsed - avgWeeklyUsed;
-  let equalizerDelta = clamp(-imbalance * 0.3, -10, 12);
+  // Without a reset time, comparing with the average pool is the best signal left.
+  const pace = weeklyPace(pool);
+  let weeklyDelta = pace
+    ? clamp(Math.log2(pace.ratio) * 10, -12, 12)
+    : clamp(-(pool.weeklyUsed - avgWeeklyUsed) * 0.3, -10, 12);
   let capNote = null;
   if (
-    equalizerDelta > 0 &&
+    weeklyDelta > 0 &&
     typeof poolRule?.capacityWeight === "number" &&
     Number.isFinite(poolRule.capacityWeight)
   ) {
     const weight = clamp(poolRule.capacityWeight, 0.05, 2.0);
-    equalizerDelta *= weight;
+    weeklyDelta *= weight;
     if (weight !== 1) capNote = `cap=${round2(weight)}`;
   }
 
-  let paceDeltaAdj = 0;
-  if (pool.paceDelta !== null) {
-    if (pool.paceDelta > 15) paceDeltaAdj = -Math.min(6, (pool.paceDelta - 15) * 0.2);
-    else if (pool.paceDelta < -15) paceDeltaAdj = Math.min(5, (-pool.paceDelta - 15) * 0.15);
-  }
-
-  let expiryHarvest = 0;
-  if (isExpiryHarvestWindow(pool)) {
-    expiryHarvest = 4;
-    if (paceDeltaAdj < 0) paceDeltaAdj = paceDeltaAdj * 0.3;
-  }
-
-  const total = round1(clamp(fiveHourPenalty + equalizerDelta + paceDeltaAdj + expiryHarvest, -18, 14));
-  const parts = [`eq=${round1(equalizerDelta)}`];
+  const total = round1(clamp(fiveHourPenalty + weeklyDelta, -18, 14));
+  const parts = [
+    pace
+      ? `pace=${weeklyDelta >= 0 ? "+" : ""}${round1(weeklyDelta)}(x${pace.ratio})`
+      : `eq=${round1(weeklyDelta)}`,
+  ];
   if (capNote) parts.push(capNote);
   if (fiveHourPenalty !== 0) parts.push(`5h=${fiveHourPenalty}`);
-  if (paceDeltaAdj !== 0) parts.push(`pace=${round1(paceDeltaAdj)}`);
-  if (expiryHarvest !== 0) parts.push(`harvest=+${expiryHarvest}`);
   return { adjustment: total, detail: parts.join(",") };
 }
 
@@ -989,10 +991,12 @@ export function evaluateBestEffortForModel({
 
   const fiveHour = pool?.fiveHourUsed ?? 0;
   const weekly = pool?.weeklyUsed ?? 0;
-  const harvest = isExpiryHarvestWindow(pool);
+  const pace = weeklyPace(pool);
+  const weeklyTight = (threshold) => (pace ? pace.status === "slow_down" : weekly >= threshold);
 
   let burnSensitivity = fiveHour < 25 ? 0.85 : fiveHour < 50 ? 1.25 : fiveHour < 75 ? 2.0 : 3.0;
-  if (weekly >= 75 && !harvest) burnSensitivity += 0.6;
+  if (pace) burnSensitivity /= clamp(pace.ratio, 0.5, 2);
+  else if (weekly >= 75) burnSensitivity += 0.6;
   else if (weekly < 20) burnSensitivity = Math.max(0.75, burnSensitivity * 0.85);
   burnSensitivity = round2(burnSensitivity);
 
@@ -1024,10 +1028,14 @@ export function evaluateBestEffortForModel({
       ? profileCfg.maxEffortWorkhorse
       : (profileCfg.maxEffortMid ?? "high");
 
+  // Spend a clear surplus on quality. This runs first so every cap below still wins.
+  if (pace?.ratio >= 1.5 && !SAVER_PROFILES.has(budgetProfile) && effortIndex(maxEffort) < effortIndex("xhigh")) {
+    maxEffort = STANDARD_EFFORTS[effortIndex(maxEffort) + 1];
+  }
   if (budgetProfile === "max_plan" && isHeavy && fiveHour >= 50) {
     maxEffort = capEffort(maxEffort, "high");
   }
-  if (budgetProfile === "max_quality" && isHeavy && (fiveHour >= 35 || weekly >= 70)) {
+  if (budgetProfile === "max_quality" && isHeavy && (fiveHour >= 35 || weeklyTight(70))) {
     maxEffort = capEffort(maxEffort, "high");
   }
   if (fiveHour >= profileCfg.sessionEmergencyThreshold) {
@@ -1035,7 +1043,7 @@ export function evaluateBestEffortForModel({
   } else if (fiveHour >= profileCfg.sessionDowngradeThreshold) {
     maxEffort = capEffort(maxEffort, isHeavy ? "medium" : "high");
   }
-  if (weekly >= 75 && !harvest && isHeavy) {
+  if (weeklyTight(75) && isHeavy) {
     maxEffort = stepDownEffort(maxEffort, 1);
   }
   if (preferFast || useCase === "fast_iteration") {
@@ -1478,7 +1486,9 @@ export function evaluateVerificationPolicy({
     isHardWalled(p) ||
     (p.hasUsageLimits !== false &&
       (p.fiveHourUsed >= policy.auditorPoolStress5h ||
-        (p.weeklyUsed >= policy.auditorPoolStressWeekly && !isExpiryHarvestWindow(p))));
+        p.weeklyUsed >= Math.max(WEEKLY_NEARLY_SPENT, policy.auditorPoolStressWeekly) ||
+        (p.weeklyUsed >= policy.auditorPoolStressWeekly &&
+          (weeklyPace(p)?.status ?? "slow_down") === "slow_down")));
 
   const pickAuditor = (tier) => {
     const { ranked } = rankModelsForUseCase({

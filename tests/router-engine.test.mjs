@@ -25,6 +25,7 @@ import {
   resolveVerificationPolicy,
   scanModelRadar,
   upsertBenchmarkModels,
+  weeklyPace,
 } from "../src/router-engine.mjs";
 
 function makeTempHome() {
@@ -79,7 +80,7 @@ test("classifyTaskType is bilingual EN+ES and ignores repo paths", () => {
   assert.equal(classifyTaskType("Crear bot de WhatsApp para soporte"), "workflows_orchestration");
 });
 
-test("co-draining favors underused pools over exhausted 81/60/1/0 pools", () => {
+test("co-draining favors pools with quota to spare before their reset over one running out early", () => {
   const nowMs = Date.parse("2026-12-31T18:00:00Z");
   const liveStateOverride = {
     checkedAt: new Date(nowMs).toISOString(),
@@ -124,9 +125,80 @@ test("co-draining favors underused pools over exhausted 81/60/1/0 pools", () => 
   assert.equal(plan.avgWeeklyUsed, 35.5);
   const ag3pAdj = computeQuotaAdjustment(liveStateOverride.pools["antigravity:3p"], plan.avgWeeklyUsed);
   const claudeAdj = computeQuotaAdjustment(liveStateOverride.pools["claudeAgent"], plan.avgWeeklyUsed);
+  const geminiAdj = computeQuotaAdjustment(liveStateOverride.pools["antigravity:gemini"], plan.avgWeeklyUsed);
   assert.ok(ag3pAdj.adjustment > 0, `expected positive adj for 0% pool, got ${ag3pAdj.adjustment}`);
-  assert.ok(claudeAdj.adjustment < 0, `expected negative adj for 81% pool, got ${claudeAdj.adjustment}`);
-  assert.ok(plan.implementer[0].pool === "antigravity:3p" || plan.implementer[0].pool === "codex");
+  assert.ok(claudeAdj.adjustment > 0, `expected positive adj for 81% used at 87% elapsed, got ${claudeAdj.adjustment}`);
+  assert.ok(geminiAdj.adjustment < 0, `expected negative adj for 60% used at 43% elapsed, got ${geminiAdj.adjustment}`);
+  assert.notEqual(plan.implementer[0].pool, "antigravity:gemini");
+});
+
+const pacedPool = (weeklyUsed, elapsedWeeklyPct, fiveHourUsed = 5) => ({
+  available: true, hasUsageLimits: true, fiveHourUsed, weeklyUsed, elapsedWeeklyPct,
+  hoursToWeeklyReset: (100 - elapsedWeeklyPct) * 1.68, paceDelta: weeklyUsed - elapsedWeeklyPct,
+});
+
+test("weeklyPace compares quota left with time left until the reset", () => {
+  const status = (used, elapsed) => weeklyPace(pacedPool(used, elapsed)).status;
+  assert.equal(status(74.4, 56.1), "slow_down");
+  assert.equal(status(2, 0.6), "on_track");
+  assert.equal(status(81, 87), "spend_more");
+  // Nearly empty pools never count as surplus, however close the reset is
+  assert.equal(status(95, 99), "on_track");
+  assert.ok(computeQuotaAdjustment(pacedPool(95, 99), 30).adjustment <= 0);
+
+  assert.equal(weeklyPace({ ...pacedPool(5, 10), hoursToWeeklyReset: 150.2 }).perDayPct, 15.2);
+  assert.equal(weeklyPace({ ...pacedPool(81, 87), hoursToWeeklyReset: 12 }).perDayPct, 19);
+  assert.equal(weeklyPace({ ...pacedPool(50, 50), elapsedWeeklyPct: null }), null);
+  assert.equal(weeklyPace({ ...pacedPool(50, 50), hoursToWeeklyReset: null }), null);
+});
+
+test("a fuller pool near its reset beats a less used one that is ahead of schedule", () => {
+  const efforts = ["low", "medium", "high"];
+  const pools = { nearReset: pacedPool(81, 87), ahead: pacedPool(50, 15) };
+  const pick = (livePools) => rankModelsForUseCase({
+    useCase: "backend_coding",
+    liveState: {
+      pools: livePools,
+      catalog: Object.keys(livePools).map((pool) => (
+        { driver: "codex", instanceId: pool, model: "gpt-6.3-astra", pool, effortOptionId: "reasoningEffort", allowedEfforts: efforts }
+      )),
+    },
+    benchmarks: readBenchmarks({ configOverride: {} }),
+    telemetry: { stats: {} },
+  }).ranked[0].pool;
+  assert.equal(pick(pools), "nearReset");
+
+  // Without a reset time the router can only compare used quota
+  const unknown = Object.fromEntries(
+    Object.entries(pools).map(([name, p]) => [name, { ...p, elapsedWeeklyPct: null, hoursToWeeklyReset: null, paceDelta: null }]),
+  );
+  assert.equal(pick(unknown), "ahead");
+});
+
+test("weekly surplus raises effort, deficit lowers it, and the 5h and caller caps still win", () => {
+  const pick = (pool, extra = {}) => rankModelsForUseCase({
+    useCase: "architecture_reasoning",
+    liveState: {
+      pools: { codex: pool },
+      catalog: [{ driver: "codex", instanceId: "codex", model: "gpt-6.3-astra", pool: "codex", effortOptionId: "reasoningEffort", allowedEfforts: ["low", "medium", "high", "xhigh", "max"] }],
+    },
+    benchmarks: readBenchmarks({ configOverride: {} }),
+    telemetry: { stats: {} },
+    ...extra,
+  }).ranked[0].effort;
+  const surplus = (fiveHourUsed) => pacedPool(10, 60, fiveHourUsed);
+
+  assert.equal(pick(surplus(5)), "xhigh");
+  assert.equal(pick(pacedPool(50, 50)), "high");
+  // 60% used is under the old 75% threshold, but far too much for 20% of the week
+  assert.equal(pick(pacedPool(60, 20)), "medium");
+
+  assert.equal(pick(surplus(55)), "medium");
+  assert.equal(pick(surplus(80)), "low");
+  assert.equal(pick(surplus(5), { effortCap: "medium" }), "medium");
+  assert.equal(pick(surplus(5), { preferFast: true }), "medium");
+  // Someone on a saver profile chose to save, even with quota to spare
+  assert.equal(pick(surplus(5), { budgetProfile: "pro_saver" }), "medium");
 });
 
 test("5h stress downgrades heavy models and respects pro_balanced/pro_saver/max_plan caps", () => {
@@ -613,7 +685,7 @@ test("low-confidence, canary, below-floor, and poorly audited implementers trigg
   assert.equal(frontierBackend.highConfidence, true);
 });
 
-test("auditor pool stress degrades audits, except in the weekly expiry-harvest window", () => {
+test("auditor pool stress degrades audits, except when weekly quota lasts until the reset", () => {
   for (const codexPool of [{ fiveHourUsed: 70 }, { weeklyUsed: 85 }]) {
     const light = verify({ codexPool });
     assert.equal(light.decision, "self_check");
@@ -630,9 +702,12 @@ test("auditor pool stress degrades audits, except in the weekly expiry-harvest w
     assert.equal(verify({ codexPool, risk: "critical", config: { verification: { downgradeUnderStress: false } } }).decision, "cross_family_full");
   }
 
-  const harvest = verify({ codexPool: { weeklyUsed: 88, hoursToWeeklyReset: 12 } });
-  assert.equal(harvest.decision, "cross_family_light");
-  assert.equal(harvest.auditorPoolStressed, false);
+  const surplus = verify({ codexPool: pacedPool(88, 93) });
+  assert.equal(surplus.decision, "cross_family_light");
+  assert.equal(surplus.auditorPoolStressed, false);
+  assert.equal(verify({ codexPool: pacedPool(88, 50) }).auditorPoolStressed, true);
+  // Nearly spent: an audit could hit the wall even if the reset is close
+  assert.equal(verify({ codexPool: pacedPool(93, 97) }).auditorPoolStressed, true);
 
   // Hard-walled pools never audit, even when critical or explicitly requested
   for (const overrides of [{ risk: "critical" }, { role: "auditor" }, { verificationMode: "always" }]) {

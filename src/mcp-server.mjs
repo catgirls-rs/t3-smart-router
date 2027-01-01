@@ -19,11 +19,12 @@ import {
   toDelegateTarget,
   USE_CASES,
   VERIFICATION_MODES,
+  weeklyPace,
 } from "./router-engine.mjs";
 
 const SERVER_INFO = {
   name: "t3-smart-router",
-  version: "0.3.0",
+  version: "0.4.0",
 };
 
 const DEFAULT_LEASE_TTL_MS = 10 * 60 * 1000;
@@ -132,7 +133,7 @@ export const TOOLS = [
   {
     name: "quota_status",
     description:
-      "Read live quota windows across every ready T3 Code provider cache, including 5h/session usage, weekly/cycle usage, pace delta, hours to reset, and equalizer adjustments.",
+      "Read live quota windows across every ready T3 Code provider cache, including 5h/session usage, weekly/cycle usage, hours to reset, and a weekly plan per pool (how much to spend per day, and whether to spend more or slow down).",
     inputSchema: {
       type: "object",
       properties: {},
@@ -219,8 +220,10 @@ function handleQuotaStatus(opts = {}) {
   for (const [name, pool] of Object.entries(live.pools)) {
     const poolRule = resolvePoolRule(name, benchmarks, config);
     const q = computeQuotaAdjustment(pool, avgWeeklyUsed, poolRule);
+    const pace = weeklyPace(pool);
     pools[name] = {
       ...pool,
+      pace,
       inFlightCount: inFlightByPool[name] ?? 0,
       quotaAdjustment: q.adjustment,
       quotaDetail: q.detail,
@@ -232,6 +235,13 @@ function handleQuotaStatus(opts = {}) {
   entries.sort((a, b) => b.adjustment - a.adjustment);
   const preferPool = entries[0]?.name ?? null;
   const protectPool = entries[entries.length - 1]?.name ?? null;
+  const weeklyPlan = entries
+    .filter(({ name }) => pools[name].pace)
+    .map(({ name }) => {
+      const { perDayPct, status } = pools[name].pace;
+      return ` ${name}: spend ~${perDayPct}%/day (${status.replace("_", " ")}).`;
+    })
+    .join("");
 
   return {
     checkedAt: live.checkedAt,
@@ -239,7 +249,7 @@ function handleQuotaStatus(opts = {}) {
     pools,
     summary:
       preferPool && protectPool
-        ? `Prefer: ${preferPool} (${pools[preferPool].weeklyUsed}% wk, ${pools[preferPool].fiveHourUsed}% 5h). Protect: ${protectPool} (${pools[protectPool].weeklyUsed}% wk, ${pools[protectPool].fiveHourUsed}% 5h).`
+        ? `Prefer: ${preferPool} (${pools[preferPool].weeklyUsed}% wk, ${pools[preferPool].fiveHourUsed}% 5h). Protect: ${protectPool} (${pools[protectPool].weeklyUsed}% wk, ${pools[protectPool].fiveHourUsed}% 5h).${weeklyPlan}`
         : Object.keys(pools).length > 0
           ? "Active providers detected without quota window telemetry."
           : "No active provider caches available.",

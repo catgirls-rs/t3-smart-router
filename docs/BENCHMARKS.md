@@ -156,23 +156,34 @@ The exponent was fitted on the five efforts where both values are published. Lea
 
 `efficiencyPenalty = -log2(1 + turnBurn) × efficiencyWeight × burnSensitivity`
 
-`burnSensitivity` increases automatically as session (`5h`) usage climbs (`0.85` at `<25%`, `1.25` at `<50%`, `2.0` at `<75%`, `3.0` at `>=75%`) and adds `+0.6` when weekly usage `>= 75%` outside an expiry-harvest window.
+`burnSensitivity` increases automatically as session (`5h`) usage climbs (`0.85` at `<25%`, `1.25` at `<50%`, `2.0` at `<75%`, `3.0` at `>=75%`). It is then divided by `clamp(paceRatio, 0.5, 2)`, so cost matters less when [weekly quota](#weekly-pacing-formula) would be left over and more when it would run out early. If the reset time is unknown, it adds `+0.6` at weekly usage `>= 75%` and drops by 15% (not below `0.75`) under `20%`.
 
 The router picks the highest `effectiveBenchmarkScore + efficiencyPenalty` among efforts that still clear `roleFloors[useCase]`, unless the user explicitly pins an effort in `smart-router.config.json` (`forcedEfforts`).
 
-## Cross-Pool Co-Draining Formula
+## Weekly Pacing Formula
+
+`paceRatio = (100 - weeklyUsed) / max(100 - elapsedWeeklyPct, 1)`
+
+`1` means on track, above `1` means quota will be left over at the reset, and below `1` means it will run out early.
+
+- **Status:** `spend_more` above `1.15`, `slow_down` below `0.87`, otherwise `on_track`.
+- **Near the wall:** at `weeklyUsed >= 92%` the ratio is capped at `1`, because one heavy task could use up what is left.
+- **Per day:** `perDayPct` is the quota left divided by the days left, or all of it in the last 24h.
 
 For each active pool with usage-limit telemetry:
 
 1. **Hard wall:** if unavailable, `5h >= 95%`, or `weekly >= 98%`, adjustment = `-60`.
 2. **5h protection:** `-5` at `5h >= 70%`, `-12` at `5h >= 85%`.
-3. **Cross-pool equalizer:** `clamp(-(weeklyUsed - avgWeeklyUsed) × 0.3, -10, +12)`.
-4. **Pace delta:** `paceDelta = weeklyUsed - elapsedWeeklyPct`.
-   - Ahead of pace (`> +15%`): `-min(6, (paceDelta - 15) × 0.2)`
-   - Behind pace (`< -15%`): `+min(5, (-paceDelta - 15) × 0.15)`
-5. **Expiry harvest:** when `0 < hoursToWeeklyReset <= 28`, `weeklyUsed < 92%`, and `5h < 82%`, add `+4` and soften negative pace penalties by `× 0.3` to avoid wasting expiring weekly quota.
+3. **Weekly pace:** `clamp(log2(paceRatio) × 10, -12, +12)`.
+4. **Unknown reset:** without a reset time, compare with the average pool instead: `clamp(-(weeklyUsed - avgWeeklyUsed) × 0.3, -10, +12)`.
 
-Total adjustment is clamped to `[-18, +14]` (except hard walls at `-60`).
+`capacityWeight` in `poolRules` scales steps 3 and 4 when they are positive. Total adjustment is clamped to `[-18, +14]` (except hard walls at `-60`).
+
+**Example.** A pool is 81% used, 87% of its week is gone, and 22h are left. `paceRatio = 19 / 13 = 1.46`, so the status is `spend_more`, the plan is to spend the remaining 19%, and the adjustment is `log2(1.46) × 10 = +5.5`. Another pool is 60% used at 43% of its week: `40 / 57 = 0.70`, `slow_down`, `-5.1`. The first pool wins even though it is fuller.
+
+**Effort.** `slow_down` lowers the maximum effort of heavy models by one step. A ratio of `1.5` or more raises the maximum effort by one step, never above `xhigh`, except in `pro_saver` and `api_budget`. The 5h, quick-work, pool, and audit caps apply afterwards, so they still win.
+
+**Limit.** The 5h window bounds how fast a surplus can be spent, and the router does not model it. `perDayPct` can be more than the 5h windows allow in a day.
 
 ## Telemetry & Diversity
 
@@ -208,4 +219,4 @@ High confidence requires a score `>= 84`, a margin `>= 5` over the floor, and no
 
 **Audit tiers** cap the auditor's effort: `light` at `medium`, `full` at `high`. User pins in `forcedEfforts` take precedence.
 
-**Quota stress** applies when the auditor's pool is at `5h >= 70%` or `weekly >= 85%`; the weekly limit does not apply during expiry harvest. An unstressed auditor that clears the floor is always preferred. If none exists, `light` becomes `self_check`, and `full` becomes `light` for critical risk or `self_check` otherwise. Hard-walled pools are never used for audits. Explicitly requested audits only drop from `full` to `light`, unless every cross-family pool is hard-walled. In `always` mode, stress turns `full` into `light` and low-risk `light` into `self_check`.
+**Quota stress** applies when the auditor's pool is at `5h >= 70%` or `weekly >= 85%`; the weekly limit does not apply when the reset time is known, the pool is not `slow_down`, and less than `92%` is used. An unstressed auditor that clears the floor is always preferred. If none exists, `light` becomes `self_check`, and `full` becomes `light` for critical risk or `self_check` otherwise. Hard-walled pools are never used for audits. Explicitly requested audits only drop from `full` to `light`, unless every cross-family pool is hard-walled. In `always` mode, stress turns `full` into `light` and low-risk `light` into `self_check`.

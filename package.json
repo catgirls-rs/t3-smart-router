@@ -1,6 +1,6 @@
 {
   "name": "t3-smart-router",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Zero-dependency multi-quota, effort-aware model router (MCP server, CLI, and durable workflows) for T3 Code.",
   "type": "module",
   "license": "MIT",
