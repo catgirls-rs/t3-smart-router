@@ -41,6 +41,8 @@ node ./bin/t3-route.mjs status
 node ./bin/t3-route.mjs recommend "Build responsive catalog modal" --role implementer
 ```
 
+`doctor` warns if the router config is unreadable or the registered MCP script is missing. Its exit status still depends on the Node version, T3 home, and provider caches.
+
 To use the CLI from anywhere, run `npm link` inside the repo (or install globally once published) so `t3-route` and `t3-smart-router-mcp` are on your `PATH`.
 
 > **Safe install:** `init` writes a backup at `$T3CODE_HOME/userdata/settings.json.bak`, preserves all existing MCP servers and settings, and only creates `$T3CODE_HOME/smart-router.config.json` if it does not already exist. Use `--dry-run` to preview changes first.

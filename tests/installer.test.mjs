@@ -383,3 +383,53 @@ test("recommend rejects a missing --exclude-lab value", (t) => {
     assert.match(result.stderr, /--exclude-lab/);
   }
 });
+
+test("doctor warns for an unreadable user config without changing its exit status", (t) => {
+  const homes = makeInstallerHomes(t);
+  const configPath = path.join(homes.t3Home, "smart-router.config.json");
+  const configCheck = () => runDoctor(homes).checks.find((check) => check.name === "user-config");
+  assert.equal(configCheck().ok, true);
+
+  const assertConfigWarning = () => {
+    const check = configCheck();
+    assert.equal(check.ok, false);
+    assert.ok(check.detail.includes(configPath));
+    const result = runCli(homes, "doctor");
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /\[WARN\] user-config/);
+    assert.ok(result.stdout.includes(configPath));
+  };
+
+  for (const content of ['{"locale":"en",}', "null"]) {
+    fs.writeFileSync(configPath, content);
+    assertConfigWarning();
+  }
+  fs.unlinkSync(configPath);
+  fs.mkdirSync(configPath);
+  assertConfigWarning();
+});
+
+test("doctor warns for a missing registered MCP script without changing required checks", (t) => {
+  const homes = makeInstallerHomes(t);
+  const { settingsPath } = installToT3(homes);
+  const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+  const missingScript = path.join(homes.t3Home, "missing", "t3-smart-router-mcp.mjs");
+  settings.mcpServers["t3-smart-router"].transport.args = [missingScript];
+  fs.writeFileSync(settingsPath, JSON.stringify(settings));
+
+  const result = runCli(homes, "doctor");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /\[WARN\] mcp-registration/);
+  assert.ok(result.stdout.includes(missingScript));
+
+  const doctor = runDoctor(homes);
+  assert.equal(doctor.ok, true);
+  assert.equal(doctor.checks.find((check) => check.name === "mcp-registration").ok, false);
+
+  fs.unlinkSync(path.join(homes.t3Home, "caches", "codex.json"));
+  const resultWithoutCaches = runCli(homes, "doctor", "--json");
+  assert.equal(resultWithoutCaches.status, 1, resultWithoutCaches.stderr);
+  const report = JSON.parse(resultWithoutCaches.stdout);
+  assert.equal(report.ok, false);
+  assert.equal(report.checks.find((check) => check.name === "provider-caches").ok, false);
+});

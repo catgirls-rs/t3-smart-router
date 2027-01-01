@@ -369,16 +369,24 @@ export function runDoctor({ t3Home, homeDir } = {}) {
 
   const settingsPath = path.join(home, "userdata", "settings.json");
   const settings = readJson(settingsPath, null);
-  const mcpRegistered = Boolean(settings?.mcpServers?.[MCP_SERVER_NAME]?.enabled);
+  const registration = settings?.mcpServers?.[MCP_SERVER_NAME];
+  const mcpRegistered = Boolean(registration?.enabled);
+  const scriptPath = registration?.transport?.args?.[0];
+  const hasScriptPath = typeof scriptPath === "string" && scriptPath.trim().length > 0;
+  const scriptExists = mcpRegistered && hasScriptPath && fs.existsSync(scriptPath);
   const isEager = Array.isArray(settings?.eagerMcpServers) && settings.eagerMcpServers.includes(MCP_SERVER_NAME);
+  let mcpDetail = fs.existsSync(settingsPath)
+    ? "Not registered yet (run: t3-route init)"
+    : `settings.json not found at ${settingsPath}`;
+  if (mcpRegistered) {
+    if (scriptExists) mcpDetail = `Registered (eager=${isEager})`;
+    else if (hasScriptPath) mcpDetail = `Registered MCP script missing at ${scriptPath}`;
+    else mcpDetail = `No MCP script path in ${settingsPath}`;
+  }
   checks.push({
     name: "mcp-registration",
-    ok: mcpRegistered,
-    detail: !fs.existsSync(settingsPath)
-      ? `settings.json not found at ${settingsPath}`
-      : mcpRegistered
-        ? `Registered (eager=${isEager})`
-        : `Not registered yet (run: t3-route init)`,
+    ok: scriptExists,
+    detail: mcpDetail,
   });
 
   const workflowsDir = path.join(home, "workflows");
@@ -401,17 +409,22 @@ export function runDoctor({ t3Home, homeDir } = {}) {
   });
 
   const configPath = path.join(home, "smart-router.config.json");
-  const configExists = fs.existsSync(configPath);
-  const config = readUserConfig({ t3Home: home });
-  const forcedCount = Object.keys(config.forcedEfforts ?? {}).length;
-  const verificationDetail = `verification=${config.verification?.mode ?? "smart_confirm"}`;
-  checks.push({
-    name: "user-config",
-    ok: true,
-    detail: configExists
-      ? `profile=${config.budgetProfile ?? "pro_balanced"}, forcedEfforts=${forcedCount}, disabledModels=${config.disabledModels.length}, ${verificationDetail}`
-      : `Using built-in defaults (no ${configPath} yet), ${verificationDetail}`,
-  });
+  const configCheck = { name: "user-config", ok: true };
+  const defaultVerification = DEFAULT_VERIFICATION_POLICY.mode;
+  try {
+    const config = readUserConfig({ configPath, strict: true });
+    const forcedCount = Object.keys(config.forcedEfforts).length;
+    const verification = config.verification.mode ?? defaultVerification;
+    configCheck.detail = `profile=${config.budgetProfile ?? "pro_balanced"}, forcedEfforts=${forcedCount}, disabledModels=${config.disabledModels.length}, verification=${verification}`;
+  } catch (error) {
+    if (error.code === "ENOENT" && !fs.lstatSync(configPath, { throwIfNoEntry: false })) {
+      configCheck.detail = `Using built-in defaults (no ${configPath} yet), verification=${defaultVerification}`;
+    } else {
+      configCheck.ok = false;
+      configCheck.detail = `Cannot read config at ${configPath}. Using built-in defaults.`;
+    }
+  }
+  checks.push(configCheck);
 
   const benchmarks = readBenchmarks({ t3Home: home });
   const radar = scanModelRadar({ t3Home: home, liveStateOverride: live, benchmarksOverride: benchmarks });
