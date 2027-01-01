@@ -23,7 +23,7 @@ import {
 
 const SERVER_INFO = {
   name: "t3-smart-router",
-  version: "0.2.0",
+  version: "0.3.0",
 };
 
 const DEFAULT_LEASE_TTL_MS = 10 * 60 * 1000;

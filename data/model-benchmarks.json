@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-31T19:36:00Z",
+  "updatedAt": "2027-01-01T18:10:00Z",
   "sources": [
-    "Artificial Analysis Intelligence Index v5.1",
+    "Artificial Analysis Intelligence Index v5.1 / v5.1.1 (per-effort score, output tokens, cost per task)",
     "FrontierCode 2.0",
     "Terminal-Bench 4.1 (tbench.ai)",
     "Terminal-Bench-Science 0.1",
@@ -51,27 +51,11 @@
     "downgradeUnderStress": true
   },
   "effortCalibration": {
-    "burnMultipliers": {
-      "low": 0.45,
-      "medium": 1.0,
-      "high": 1.8,
-      "xhigh": 3.2,
-      "max": 5.5
-    },
-    "defaultQualityDeltas": {
-      "low": -10,
-      "medium": -4,
-      "high": -1,
-      "xhigh": 0,
-      "max": 1
-    },
-    "modelOverrides": {
-      "claude-opus-5-6": { "low": -9, "medium": -2, "high": -0.5, "xhigh": 0, "max": 1 },
-      "claude-sonnet-5-6": { "low": -10, "medium": -5, "high": -1.5, "xhigh": 0, "max": 0.5 },
-      "gemini-helium": { "low": -16, "medium": -8, "high": -2.5, "xhigh": 0 },
-      "gpt-6.3-astra": { "low": -11, "medium": -4, "high": -1, "xhigh": 0, "max": 0.5 },
-      "gpt-6.2-sol": { "low": -9, "medium": -3.5, "high": -1, "xhigh": 0 }
-    }
+    "rolePointsPerAaPoint": 0.87,
+    "usdPerBurnUnit": 0.8,
+    "costTokenExponent": 1.16,
+    "defaultAaDeltas": { "low": -15, "medium": -7.5, "high": -4, "xhigh": -2.5, "max": 0 },
+    "defaultTokenShares": { "low": 0.14, "medium": 0.18, "high": 0.35, "xhigh": 0.53, "max": 1 }
   },
   "budgetProfiles": {
     "pro_balanced": {
@@ -124,6 +108,13 @@
       "status": "active",
       "releasedAt": "2026-12-21",
       "apiRefPer1M": { "input": 4.0, "output": 20.0 },
+      "efforts": {
+        "low": { "aaIndex": 59, "outputTokensK": 30.9, "costUsd": 1.42 },
+        "medium": { "aaIndex": 59, "outputTokensK": 34.4 },
+        "high": { "aaIndex": 61, "outputTokensK": 44.8, "costUsd": 2.2 },
+        "xhigh": { "aaIndex": 62, "outputTokensK": 68.2, "costUsd": 3.35 },
+        "max": { "aaIndex": 65, "outputTokensK": 200, "costUsd": 11.54 }
+      },
       "raw": {
         "aaIndexV51": 65,
         "frontierCode2": 57.6,
@@ -158,6 +149,13 @@
       "status": "active",
       "releasedAt": "2026-12-01",
       "apiRefPer1M": { "input": 8.0, "output": 40.0, "fastInput": 16.0, "fastOutput": 80.0 },
+      "efforts": {
+        "low": { "aaIndex": 51, "outputTokensK": 45.8 },
+        "medium": { "aaIndex": 54, "outputTokensK": 54.7 },
+        "high": { "aaIndex": 58, "outputTokensK": 122 },
+        "xhigh": { "aaIndex": 59, "outputTokensK": 198 },
+        "max": { "aaIndex": 62, "outputTokensK": 334, "costUsd": 32.67 }
+      },
       "raw": {
         "aaIndexV51": 62,
         "frontierCode2": 50.2,
@@ -192,6 +190,13 @@
       "status": "active",
       "releasedAt": "2026-12-01",
       "apiRefPer1M": { "input": 8.0, "output": 40.0 },
+      "efforts": {
+        "low": { "aaIndex": 39, "outputTokensK": 3.92 },
+        "medium": { "aaIndex": 54, "outputTokensK": 9.84 },
+        "high": { "aaIndex": 58, "outputTokensK": 17.1 },
+        "xhigh": { "aaIndex": 59, "outputTokensK": 23.9 },
+        "max": { "aaIndex": 61, "outputTokensK": 52.6, "costUsd": 9.33 }
+      },
       "raw": {
         "aaIndexV51": 61,
         "frontierCode2": 44.1,
@@ -226,6 +231,13 @@
       "status": "active",
       "releasedAt": "2026-12-21",
       "apiRefPer1M": { "input": 2.0, "output": 10.0 },
+      "efforts": {
+        "low": { "aaIndex": 46, "outputTokensK": 24.6 },
+        "medium": { "aaIndex": 49, "outputTokensK": 32.1 },
+        "high": { "aaIndex": 54, "outputTokensK": 56.7, "costUsd": 1.4 },
+        "xhigh": { "aaIndex": 57, "outputTokensK": 100, "costUsd": 2.8 },
+        "max": { "aaIndex": 59, "outputTokensK": 223, "costUsd": 7.96 }
+      },
       "raw": {
         "aaIndexV51": 59.1,
         "frontierCode2": 52.1,
@@ -260,6 +272,12 @@
       "status": "active",
       "releasedAt": "2026-11-01",
       "apiRefPer1M": { "input": 3.0, "output": 15.0 },
+      "efforts": {
+        "low": { "aaIndex": 39, "outputTokensK": 25.6 },
+        "medium": { "aaIndex": 51, "outputTokensK": 57 },
+        "high": { "aaIndex": 57, "outputTokensK": 102 },
+        "xhigh": { "aaIndex": 59, "outputTokensK": 158, "costUsd": 10.79 }
+      },
       "raw": {
         "aaIndexV51": 59.1,
         "frontierCode2": 46.2,
@@ -294,6 +312,7 @@
       "status": "active",
       "releasedAt": "2026-11-01",
       "apiRefPer1M": { "input": 3.0, "output": 15.0 },
+      "costProxy": { "model": "gemini-4-neon", "effort": "medium" },
       "raw": {
         "aaIndexV51": null,
         "frontierCode2": null,
@@ -328,6 +347,9 @@
       "status": "active",
       "releasedAt": "2026-10-01",
       "apiRefPer1M": { "input": 4.0, "output": 20.0 },
+      "efforts": {
+        "max": { "aaIndex": 55, "costUsd": 12.22 }
+      },
       "raw": {
         "aaIndexV51": 55,
         "frontierCode2": null,
@@ -362,8 +384,13 @@
       "status": "active",
       "releasedAt": "2026-10-01",
       "apiRefPer1M": { "input": 4.0, "output": 20.0 },
+      "efforts": {
+        "low": { "aaIndex": 50, "outputTokensK": 92.3 },
+        "medium": { "aaIndex": 53, "outputTokensK": 115 },
+        "high": { "aaIndex": 55, "outputTokensK": 134, "costUsd": 8.74 }
+      },
       "raw": {
-        "aaIndexV51": null,
+        "aaIndexV51": 55,
         "frontierCode2": null,
         "frontierCode2Medium": null,
         "terminalBench41": null,
@@ -396,6 +423,7 @@
       "status": "active",
       "releasedAt": "2026-10-01",
       "apiRefPer1M": { "input": 4.0, "output": 20.0 },
+      "costProxy": { "model": "gemini-4-carbon", "effort": "medium" },
       "raw": {
         "aaIndexV51": null,
         "frontierCode2": null,
@@ -464,6 +492,13 @@
       "status": "active",
       "releasedAt": "2026-11-01",
       "apiRefPer1M": { "input": 2.0, "output": 10.0 },
+      "efforts": {
+        "low": { "aaIndex": 36, "outputTokensK": 8.09 },
+        "medium": { "aaIndex": 48, "outputTokensK": 16.8 },
+        "high": { "aaIndex": 51, "outputTokensK": 23.9 },
+        "xhigh": { "aaIndex": 52, "outputTokensK": 27.9 },
+        "max": { "aaIndex": 54, "outputTokensK": 45.4, "costUsd": 1.14 }
+      },
       "raw": {
         "aaIndexV51": 54,
         "frontierCode2": null,
@@ -498,6 +533,12 @@
       "status": "active",
       "releasedAt": "2026-12-01",
       "apiRefPer1M": { "input": 1.5, "output": 7.5 },
+      "efforts": {
+        "low": { "aaIndex": 25, "outputTokensK": 13.9 },
+        "medium": { "aaIndex": 40, "outputTokensK": 44.3 },
+        "high": { "aaIndex": 50, "outputTokensK": 96.4 },
+        "xhigh": { "aaIndex": 55, "outputTokensK": 166, "costUsd": 3.78 }
+      },
       "raw": {
         "aaIndexV51": 55,
         "frontierCode2": 37.0,
@@ -532,8 +573,11 @@
       "status": "active",
       "releasedAt": "2026-10-01",
       "apiRefPer1M": { "input": 1.0, "output": 5.0 },
+      "efforts": {
+        "max": { "aaIndex": 47, "costUsd": 1.08 }
+      },
       "raw": {
-        "aaIndexV51": null,
+        "aaIndexV51": 47,
         "frontierCode2": null,
         "frontierCode2Medium": null,
         "terminalBench41": null,
@@ -566,8 +610,15 @@
       "status": "active",
       "releasedAt": "2026-11-01",
       "apiRefPer1M": { "input": 0.1, "output": 0.5 },
+      "efforts": {
+        "low": { "aaIndex": 17, "outputTokensK": 39.8 },
+        "medium": { "aaIndex": 22, "outputTokensK": 70.2 },
+        "high": { "aaIndex": 26, "outputTokensK": 109 },
+        "xhigh": { "aaIndex": 31, "outputTokensK": 164 },
+        "max": { "aaIndex": 34, "outputTokensK": 281, "costUsd": 2.28 }
+      },
       "raw": {
-        "aaIndexV51": null,
+        "aaIndexV51": 34,
         "frontierCode2": null,
         "frontierCode2Medium": null,
         "terminalBench41": null,
@@ -600,8 +651,14 @@
       "status": "active",
       "releasedAt": "2026-11-01",
       "apiRefPer1M": { "input": 1.5, "output": 7.5 },
+      "efforts": {
+        "low": { "aaIndex": 22, "outputTokensK": 16 },
+        "medium": { "aaIndex": 36, "outputTokensK": 45.7 },
+        "high": { "aaIndex": 47, "outputTokensK": 97.3 },
+        "xhigh": { "aaIndex": 51, "outputTokensK": 172, "costUsd": 3.72 }
+      },
       "raw": {
-        "aaIndexV51": null,
+        "aaIndexV51": 51,
         "frontierCode2": null,
         "frontierCode2Medium": null,
         "terminalBench41": null,
@@ -634,8 +691,11 @@
       "status": "active",
       "releasedAt": "2026-09-01",
       "apiRefPer1M": null,
+      "efforts": {
+        "max": { "aaIndex": 24, "costUsd": 0.27 }
+      },
       "raw": {
-        "aaIndexV51": null,
+        "aaIndexV51": 24,
         "frontierCode2": null,
         "frontierCode2Medium": null,
         "terminalBench41": null,

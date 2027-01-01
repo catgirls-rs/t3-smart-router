@@ -368,6 +368,8 @@ export function upsertBenchmarkModels(entries, statusOverride, opts = {}) {
       raw: { ...(prev.raw ?? {}), ...(item.raw ?? {}) },
       scores,
     };
+    if (item.efforts ?? prev.efforts) next.efforts = item.efforts ?? prev.efforts;
+    if (item.costProxy ?? prev.costProxy) next.costProxy = item.costProxy ?? prev.costProxy;
     if (prev.forcedEffort && !item.forcedEffort) next.forcedEffort = prev.forcedEffort;
     else if (item.forcedEffort) next.forcedEffort = item.forcedEffort;
     if (item.notes ?? prev.notes) next.notes = item.notes ?? prev.notes;
@@ -802,6 +804,63 @@ export function computeTelemetryAdjustment(telemetry, modelKey, useCase) {
   return round1(clamp(combined * 18, -8, 5));
 }
 
+const DEFAULT_EFFORT_CALIBRATION = {
+  rolePointsPerAaPoint: 0.87,
+  usdPerBurnUnit: 0.8,
+  costTokenExponent: 1.16,
+  defaultAaDeltas: { low: -15, medium: -7.5, high: -4, xhigh: -2.5, max: 0 },
+  defaultTokenShares: { low: 0.14, medium: 0.18, high: 0.35, xhigh: 0.53, max: 1 },
+};
+
+/**
+ * Quality delta and quota burn for one model at one effort.
+ * Published numbers win. A missing cost is scaled by output tokens from the nearest effort with a
+ * published cost; `burnSource` says which path was used.
+ */
+export function resolveEffortEvidence(modelSlug, effort, benchmarks = {}, baseCostIndex = 1.5) {
+  const cal = { ...DEFAULT_EFFORT_CALIBRATION, ...(benchmarks.effortCalibration ?? {}) };
+  const profile = benchmarks.models?.[modelSlug] ?? {};
+  const efforts = profile.efforts ?? {};
+  const own = efforts[effort];
+
+  const peakAa = Math.max(...Object.values(efforts).map((e) => e.aaIndex));
+  const aaDelta = own ? own.aaIndex - peakAa : (cal.defaultAaDeltas[effort] ?? 0);
+  const qualityDelta = round1(aaDelta * cal.rolePointsPerAaPoint);
+
+  const toBurn = (usd) => round2(usd / cal.usdPerBurnUnit);
+  if (typeof own?.costUsd === "number") {
+    return { qualityDelta, turnBurn: toBurn(own.costUsd), burnSource: "measured" };
+  }
+
+  const share = cal.defaultTokenShares;
+  const anchors = Object.entries(efforts)
+    .filter(([, e]) => typeof e.costUsd === "number")
+    .map(([name, e]) => ({
+      costUsd: e.costUsd,
+      tokenRatio:
+        own?.outputTokensK && e.outputTokensK
+          ? own.outputTokensK / e.outputTokensK
+          : (share[effort] ?? 1) / (share[name] ?? 1),
+    }))
+    .sort((a, b) => Math.abs(Math.log(a.tokenRatio)) - Math.abs(Math.log(b.tokenRatio)));
+  if (anchors.length > 0) {
+    const { costUsd, tokenRatio } = anchors[0];
+    return {
+      qualityDelta,
+      turnBurn: toBurn(costUsd * tokenRatio ** cal.costTokenExponent),
+      burnSource: "estimated",
+    };
+  }
+
+  // No published cost: scale the API price index, which is anchored at medium effort.
+  const ratio = (share[effort] ?? share.medium) / share.medium;
+  return {
+    qualityDelta,
+    turnBurn: round2(baseCostIndex * ratio ** cal.costTokenExponent),
+    burnSource: "price-only",
+  };
+}
+
 export function evaluateBestEffortForModel({
   entry,
   modelSlug,
@@ -817,11 +876,6 @@ export function evaluateBestEffortForModel({
   poolMaxEffort = null,
   effortCap = null,
 }) {
-  const cal = benchmarks.effortCalibration ?? {};
-  const burnMults = cal.burnMultipliers ?? { low: 0.45, medium: 1.0, high: 1.8, xhigh: 3.2, max: 5.5 };
-  const defaultDeltas = cal.defaultQualityDeltas ?? { low: -10, medium: -4, high: -1, xhigh: 0, max: 1 };
-  const modelDeltas = cal.modelOverrides?.[modelSlug] ?? {};
-
   const profiles = benchmarks.budgetProfiles ?? {};
   const profileCfg = profiles[budgetProfile] ?? profiles.pro_balanced ?? {
     efficiencyWeight: 3.4,
@@ -845,7 +899,10 @@ export function evaluateBestEffortForModel({
     entry.effortOptionId && Array.isArray(entry.allowedEfforts) && entry.allowedEfforts.length > 0,
   );
   if (!hasSelector) {
-    const turnBurn = round2(baseCostIndex * 1.0);
+    const proxy = benchmarks.models?.[modelSlug]?.costProxy;
+    const turnBurn = proxy
+      ? resolveEffortEvidence(proxy.model, proxy.effort, benchmarks, baseCostIndex).turnBurn
+      : round2(baseCostIndex);
     const efficiencyPenalty = round1(-Math.log2(1 + turnBurn) * profileCfg.efficiencyWeight * burnSensitivity);
     return {
       effort: "auto",
@@ -901,10 +958,8 @@ export function evaluateBestEffortForModel({
   }
 
   const evaluated = candidateEfforts.map((eff) => {
-    const delta = typeof modelDeltas[eff] === "number" ? modelDeltas[eff] : (defaultDeltas[eff] ?? 0);
-    const effectiveBenchmarkScore = round1(clamp(baseScore + delta, 0, 100));
-    const mult = typeof burnMults[eff] === "number" ? burnMults[eff] : 1.0;
-    const turnBurn = round2(baseCostIndex * mult);
+    const { qualityDelta, turnBurn } = resolveEffortEvidence(modelSlug, eff, benchmarks, baseCostIndex);
+    const effectiveBenchmarkScore = round1(clamp(baseScore + qualityDelta, 0, 100));
     const efficiencyPenalty = round1(-Math.log2(1 + turnBurn) * profileCfg.efficiencyWeight * burnSensitivity);
     const netValue = round1(effectiveBenchmarkScore + efficiencyPenalty);
     return {
@@ -977,7 +1032,7 @@ export function rankModelsForUseCase({
     const pool = liveState.pools[entry.pool];
     const effPick = evaluateBestEffortForModel({
       entry,
-      modelSlug: entry.model,
+      modelSlug: profile.templateUsed ?? entry.model,
       baseScore: benchmarkScore,
       baseCostIndex,
       useCase,

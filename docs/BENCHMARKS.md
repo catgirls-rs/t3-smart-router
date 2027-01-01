@@ -1,10 +1,10 @@
 # Benchmarks & Scoring Methodology
 
-Last updated: `2026-12-31` (`data/model-benchmarks.json`, schema v1).
+Last updated: `2027-01-01` (`data/model-benchmarks.json`, schema v1).
 
 ## Sources
 
-- Artificial Analysis Intelligence Index v5.1
+- Artificial Analysis Intelligence Index v5.1 / v5.1.1, including per-effort score, output tokens, and cost per task
 - FrontierCode 2.0
 - Terminal-Bench 4.1 (`tbench.ai`)
 - Terminal-Bench-Science 0.1
@@ -26,28 +26,57 @@ Last updated: `2026-12-31` (`data/model-benchmarks.json`, schema v1).
 | `gemini-4-neon` | google | `1.5x` | `$3 / $15` | `59.1` | `46.2%` | `61.2–65.2%` | — | AutomationBench `71.0%`, SWE-sweep `39.0%` (AGY) / `12.8%` (Mini), HealthBench `75.1%` |
 | `gemini-pro-orchestrator-neon` | google | `1.1x` | `$3 / $15` (ref) | — | — | — | — | Planner (Neon) + fast executor; no raw published score |
 | `claude-opus-5-5` | anthropic | `2.0x` | `$4 / $20` | `55` | — | `65.8%` | `1821` | Previous-gen Opus baseline |
-| `gemini-4-carbon` | google | `2.0x` | `$4 / $20` | — | — | — | — | FrontierSWE 2 `61.2%`, SWE-sweep Mini `9.6%` |
+| `gemini-4-carbon` | google | `2.0x` | `$4 / $20` | `55` | — | — | — | FrontierSWE 2 `61.2%`, SWE-sweep Mini `9.6%` |
 | `gemini-pro-orchestrator` | google | `1.4x` | `$4 / $20` (ref) | — | — | — | — | Planner (Carbon) + fast executor; no raw published score |
 | `claude-sonnet-5-5` | anthropic | `1.0x` | `$2 / $10` | — | — | `63.9%` | — | Previous-gen Sonnet baseline |
 | `gpt-6.2-sol` | openai | `1.0x` | `$2 / $10` | `54` | — | — | `1756` | Workhorse OpenAI tier |
 | `gemini-helium` | google | `0.75x` | `$1.50 / $7.50` | `55` | `37.0%` | `60.6%` | `1754` | SWE-sweep `18.9%` (AGY) / `9.1%` (Mini); strong effort sensitivity |
-| `gpt-6.1-terra` | openai | `0.5x` | `$1 / $5` | — | — | — | — | Fast OpenAI tier |
-| `claude-haiku-5-5` | anthropic | `0.05x` | `$0.10 / $0.50` | — | — | — | — | Compact coding `66.8` |
-| `gemini-4-hydrogen` | google | `0.75x` | `$1.50 / $7.50` | — | — | — | — | SWE-sweep `13.5%` (AGY) / `5.3%` (Mini) |
-| `gpt-6-luna` | openai | `0.25x` | — | — | — | — | — | Lightweight iteration tier |
+| `gpt-6.1-terra` | openai | `0.5x` | `$1 / $5` | `47` | — | — | — | Fast OpenAI tier |
+| `claude-haiku-5-5` | anthropic | `0.05x` | `$0.10 / $0.50` | `34` | — | — | — | Compact coding `66.8` |
+| `gemini-4-hydrogen` | google | `0.75x` | `$1.50 / $7.50` | `51` | — | — | — | SWE-sweep `13.5%` (AGY) / `5.3%` (Mini) |
+| `gpt-6-luna` | openai | `0.25x` | — | `24` | — | — | — | Lightweight iteration tier |
 
 Cells marked `—` mean no verified public score was recorded in this snapshot. See `data/model-benchmarks.json` for normalized 0–100 role scores across `backend_coding`, `frontend_ui`, `architecture_reasoning`, `workflows_orchestration`, `debugging_audit`, and `fast_iteration`.
 
 ## Effort Calibration & `turnBurn`
 
-Peak benchmark tables usually report `xhigh` or `max` effort, which inflates token/quota consumption (e.g., Opus 5.6 emits ~34.4k output tokens at `medium` vs ~199k at `max`, ~5.8× burn for ~1.6 pts on FrontierCode 2.0).
+Models do not degrade the same way at low effort. Claude Opus 5.6 keeps `59` of its `65` points at `low`, while GPT-6.3 Astra falls from `61` to `39`. Each model therefore carries its own per-effort evidence in `models[slug].efforts`.
 
-For every model with a supported effort selector (`thought_level`, `effort`, or `reasoningEffort` filtered to `low..max`):
+Each cell is Intelligence Index · output tokens per task · cost per task:
 
-- `burnMultipliers`: `low = 0.45`, `medium = 1.0`, `high = 1.8`, `xhigh = 3.2`, `max = 5.5`
-- `turnBurn = baseCostIndex × burnMultiplier`
-- `effectiveBenchmarkScore = clamp(baseScore + qualityDelta(model, effort), 0, 100)`
-- `efficiencyPenalty = -log2(1 + turnBurn) × efficiencyWeight × burnSensitivity`
+| Slug | low | medium | high | xhigh | max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `claude-opus-5-6` | 59 · 30.9k · $1.42 | 59 · 34.4k · — | 61 · 44.8k · $2.20 | 62 · 68.2k · $3.35 | 65 · 200k · $11.54 |
+| `claude-fable-5-2` | 51 · 45.8k · — | 54 · 54.7k · — | 58 · 122k · — | 59 · 198k · — | 62 · 334k · $32.67 |
+| `gpt-6.3-astra` | 39 · 3.92k · — | 54 · 9.84k · — | 58 · 17.1k · — | 59 · 23.9k · — | 61 · 52.6k · $9.33 |
+| `claude-sonnet-5-6` | 46 · 24.6k · — | 49 · 32.1k · — | 54 · 56.7k · $1.40 | 57 · 100k · $2.80 | 59 · 223k · $7.96 |
+| `gemini-4-neon` | 39 · 25.6k · — | 51 · 57k · — | 57 · 102k · — | 59 · 158k · $10.79 | — |
+| `claude-opus-5-5` | — | — | — | — | 55 · — · $12.22 |
+| `gemini-4-carbon` | 50 · 92.3k · — | 53 · 115k · — | 55 · 134k · $8.74 | — | — |
+| `gpt-6.2-sol` | 36 · 8.09k · — | 48 · 16.8k · — | 51 · 23.9k · — | 52 · 27.9k · — | 54 · 45.4k · $1.14 |
+| `gemini-helium` | 25 · 13.9k · — | 40 · 44.3k · — | 50 · 96.4k · — | 55 · 166k · $3.78 | — |
+| `gpt-6.1-terra` | — | — | — | — | 47 · — · $1.08 |
+| `claude-haiku-5-5` | 17 · 39.8k · — | 22 · 70.2k · — | 26 · 109k · — | 31 · 164k · — | 34 · 281k · $2.28 |
+| `gemini-4-hydrogen` | 22 · 16k · — | 36 · 45.7k · — | 47 · 97.3k · — | 51 · 172k · $3.72 | — |
+| `gpt-6-luna` | — | — | — | — | 24 · — · $0.27 |
+
+Source: model pages at `artificialanalysis.ai/models/<slug>`, the leaderboard at `artificialanalysis.ai/leaderboards/models`, and `artificialanalysis.ai/articles/claude-opus-5-6-and-sonnet-5-6`, read 2027-01-01. The Opus 5.6 `high` cost ($2.20) comes from secondary coverage of the same index. `—` means no published value was found.
+
+**Quality.** `effectiveBenchmarkScore = clamp(roleScore + (aaIndex[effort] - peakAaIndex) × 0.87, 0, 100)`. `0.87` is the least-squares slope between role scores (mean of backend, architecture, and debugging) and the index across the 13 models that have both.
+
+**Burn.** `turnBurn = costPerTask / $0.80`, so Opus 5.6 at `medium` is about `2x`. The cost is, in order:
+
+1. **Measured:** the published cost at that effort.
+2. **Estimated:** the cost at the nearest effort that has one, times `(token ratio) ^ 1.16`. If that effort has no published token count, a default share is used (median of the measured models).
+3. **Price-only:** no published cost at all, so `baseCostIndex` is scaled by the default shares.
+
+The exponent was fitted on the five efforts where both values are published. Leaving each one out in turn, the estimate misses by 2% to 20%. It predicts $1.33 for GPT-6.3 Astra at `medium`, against a reported $1.20 that was not used in the fit.
+
+**Orchestrators** have no published score or cost. `costProxy` charges them as their planner model at `medium`, which is an assumption.
+
+**Limits.** The index measures general intelligence, not only coding, and API cost only approximates how each subscription counts usage. Local telemetry still adjusts the result.
+
+`efficiencyPenalty = -log2(1 + turnBurn) × efficiencyWeight × burnSensitivity`
 
 `burnSensitivity` increases automatically as session (`5h`) usage climbs (`0.85` at `<25%`, `1.25` at `<50%`, `2.0` at `<75%`, `3.0` at `>=75%`) and adds `+0.6` when weekly usage `>= 75%` outside an expiry-harvest window.
 

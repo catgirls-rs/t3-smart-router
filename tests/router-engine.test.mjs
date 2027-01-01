@@ -18,8 +18,10 @@ import {
   readLiveProviderState,
   readUserConfig,
   recordTelemetry,
+  resolveEffortEvidence,
   resolveVerificationPolicy,
   scanModelRadar,
+  upsertBenchmarkModels,
 } from "../src/router-engine.mjs";
 
 function makeTempHome() {
@@ -675,4 +677,66 @@ test("buildRoutingPlan attaches a verdict for the model that will do the work", 
     const impl = buildRoutingPlan({ ...base, task: "Rotate JWT credentials", excludeLab: lab });
     assert.equal(impl.verification.recommendedAuditor.lab, lab);
   }
+});
+
+test("effort evidence is per model: Opus 5.6 keeps its quality at low, GPT-6.3 Astra does not", () => {
+  const benchmarks = readBenchmarks({ configOverride: {} });
+  const opus = resolveEffortEvidence("claude-opus-5-6", "low", benchmarks);
+  const astra = resolveEffortEvidence("gpt-6.3-astra", "low", benchmarks);
+  assert.ok(opus.qualityDelta > -6, `opus low ${opus.qualityDelta}`);
+  assert.ok(astra.qualityDelta < -15, `astra low ${astra.qualityDelta}`);
+});
+
+test("burn uses published cost, then a token-scaled estimate, then the price index", () => {
+  const benchmarks = readBenchmarks({ configOverride: {} });
+  assert.deepEqual(resolveEffortEvidence("claude-opus-5-6", "low", benchmarks), {
+    qualityDelta: -5.2, turnBurn: 1.78, burnSource: "measured",
+  });
+
+  const astra = resolveEffortEvidence("gpt-6.3-astra", "medium", benchmarks);
+  assert.equal(astra.burnSource, "estimated");
+  const reportedBurn = 1.2 / 0.8;
+  assert.ok(Math.abs(astra.turnBurn / reportedBurn - 1) < 0.2, `astra medium ${astra.turnBurn}`);
+
+  const unpublished = resolveEffortEvidence("claude-sonnet-5-5", "medium", benchmarks, 1);
+  assert.deepEqual([unpublished.turnBurn, unpublished.burnSource], [1, "price-only"]);
+});
+
+test("more effort never costs less or scores lower for any bundled model", () => {
+  const benchmarks = readBenchmarks({ configOverride: {} });
+  for (const [slug, profile] of Object.entries(benchmarks.models)) {
+    const efforts = profile.efforts ? Object.keys(profile.efforts) : [];
+    const steps = efforts.length > 1 ? efforts : ["low", "medium", "high", "xhigh", "max"];
+    const points = steps.map((eff) => resolveEffortEvidence(slug, eff, benchmarks, profile.baseCostIndex));
+    for (let i = 1; i < points.length; i += 1) {
+      assert.ok(points[i].turnBurn > points[i - 1].turnBurn, `${slug} burn at ${steps[i]}`);
+      assert.ok(points[i].qualityDelta >= points[i - 1].qualityDelta, `${slug} quality at ${steps[i]}`);
+    }
+  }
+});
+
+test("Opus 5.6 drops to low once the 5h window is half used, and orchestrators pay their planner's cost", () => {
+  const pick = (model, pool, fiveHourUsed, allowedEfforts) => rankModelsForUseCase({
+    useCase: "backend_coding",
+    liveState: {
+      pools: { [pool]: { available: true, hasUsageLimits: true, fiveHourUsed, weeklyUsed: 40, hoursToWeeklyReset: 90, paceDelta: 0 } },
+      catalog: [{ driver: pool, instanceId: pool, model, pool, effortOptionId: allowedEfforts ? "effort" : null, allowedEfforts: allowedEfforts ?? [] }],
+    },
+    benchmarks: readBenchmarks({ configOverride: {} }),
+    telemetry: { stats: {} },
+  }).ranked[0];
+  const efforts = ["low", "medium", "high", "xhigh", "max"];
+  assert.equal(pick("claude-opus-5-6", "claudeAgent", 10, efforts).effort, "high");
+  assert.equal(pick("claude-opus-5-6", "claudeAgent", 60, efforts).effort, "low");
+  assert.ok(pick("gemini-pro-orchestrator-neon", "antigravity:gemini", 10).turnBurn > 3);
+});
+
+test("upsertBenchmarkModels keeps per-effort evidence when an update omits it", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-sr-upsert-"));
+  const benchmarksPath = path.join(dir, "bench.json");
+  const efforts = { low: { aaIndex: 40, costUsd: 1 } };
+  fs.writeFileSync(benchmarksPath, JSON.stringify({ models: { x: { efforts, scores: {} } } }));
+  upsertBenchmarkModels([{ slug: "x", label: "X" }], "active", { benchmarksPath, configOverride: {} });
+  assert.deepEqual(JSON.parse(fs.readFileSync(benchmarksPath, "utf8")).models.x.efforts, efforts);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
