@@ -24,9 +24,14 @@ function retryBusy(action) {
   }
 }
 
+export function readJsonFile(filePath) {
+  const text = retryBusy(() => fs.readFileSync(filePath, "utf8"));
+  return JSON.parse(text.replace(/^\uFEFF/, ""));
+}
+
 export function readJson(filePath, fallback) {
   try {
-    return JSON.parse(retryBusy(() => fs.readFileSync(filePath, "utf8")));
+    return readJsonFile(filePath);
   } catch {
     return fallback;
   }

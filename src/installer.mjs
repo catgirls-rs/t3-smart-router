@@ -11,6 +11,7 @@ import {
   resolveT3Home,
   scanModelRadar,
 } from "./router-engine.mjs";
+import { readJson, readJsonFile } from "./shared-state.mjs";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(MODULE_DIR, "..");
@@ -108,12 +109,15 @@ function removeManagedBlock(filePath) {
   return "stripped";
 }
 
-function readJsonOrNull(filePath) {
+function readSettings(filePath) {
   try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch {
-    return null;
+    const settings = readJsonFile(filePath);
+    if (settings && typeof settings === "object" && !Array.isArray(settings)) return settings;
+  } catch (error) {
+    if (error.code === "ENOENT" && !fs.lstatSync(filePath, { throwIfNoEntry: false })) return null;
+    throw new Error(`Cannot read ${filePath}. Expected a valid JSON object.`, { cause: error });
   }
+  throw new Error(`Cannot read ${filePath}. Expected a valid JSON object.`);
 }
 
 function writeJsonAtomic(filePath, value) {
@@ -145,9 +149,9 @@ export function installToT3({
   const resolvedLocale = locale === "es" ? "es" : "en";
 
   const actions = [];
-  const existingSettings = readJsonOrNull(settingsPath);
-  const settings = existingSettings && typeof existingSettings === "object" ? { ...existingSettings } : {};
-  const settingsExisted = fs.existsSync(settingsPath);
+  const existingSettings = readSettings(settingsPath);
+  const settings = existingSettings ?? {};
+  const settingsExisted = existingSettings !== null;
 
   if (installMcp) {
     const mcpServers =
@@ -271,27 +275,24 @@ export function uninstallFromT3({ t3Home, homeDir, removeWorkflows = false, remo
   const workflowsDir = path.join(home, "workflows");
   const actions = [];
 
-  if (fs.existsSync(settingsPath)) {
-    const existing = readJsonOrNull(settingsPath);
-    if (existing && typeof existing === "object") {
-      const next = { ...existing };
-      let changed = false;
-      if (next.mcpServers && typeof next.mcpServers === "object" && MCP_SERVER_NAME in next.mcpServers) {
-        const mcpServers = { ...next.mcpServers };
-        delete mcpServers[MCP_SERVER_NAME];
-        next.mcpServers = mcpServers;
-        changed = true;
-        actions.push(`Removed mcpServers.${MCP_SERVER_NAME} from ${settingsPath}`);
-      }
-      if (Array.isArray(next.eagerMcpServers) && next.eagerMcpServers.includes(MCP_SERVER_NAME)) {
-        next.eagerMcpServers = next.eagerMcpServers.filter((name) => name !== MCP_SERVER_NAME);
-        changed = true;
-        actions.push(`Removed ${MCP_SERVER_NAME} from eagerMcpServers`);
-      }
-      if (changed) {
-        fs.copyFileSync(settingsPath, `${settingsPath}.bak`);
-        writeJsonAtomic(settingsPath, next);
-      }
+  const settings = readSettings(settingsPath);
+  if (settings) {
+    let changed = false;
+    if (settings.mcpServers && typeof settings.mcpServers === "object" && MCP_SERVER_NAME in settings.mcpServers) {
+      const mcpServers = { ...settings.mcpServers };
+      delete mcpServers[MCP_SERVER_NAME];
+      settings.mcpServers = mcpServers;
+      changed = true;
+      actions.push(`Removed mcpServers.${MCP_SERVER_NAME} from ${settingsPath}`);
+    }
+    if (Array.isArray(settings.eagerMcpServers) && settings.eagerMcpServers.includes(MCP_SERVER_NAME)) {
+      settings.eagerMcpServers = settings.eagerMcpServers.filter((name) => name !== MCP_SERVER_NAME);
+      changed = true;
+      actions.push(`Removed ${MCP_SERVER_NAME} from eagerMcpServers`);
+    }
+    if (changed) {
+      fs.copyFileSync(settingsPath, `${settingsPath}.bak`);
+      writeJsonAtomic(settingsPath, settings);
     }
   }
 
@@ -350,7 +351,7 @@ export function runDoctor({ t3Home, homeDir } = {}) {
   });
 
   const settingsPath = path.join(home, "userdata", "settings.json");
-  const settings = readJsonOrNull(settingsPath);
+  const settings = readJson(settingsPath, null);
   const mcpRegistered = Boolean(settings?.mcpServers?.[MCP_SERVER_NAME]?.enabled);
   const isEager = Array.isArray(settings?.eagerMcpServers) && settings.eagerMcpServers.includes(MCP_SERVER_NAME);
   checks.push({

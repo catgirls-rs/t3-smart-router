@@ -64,6 +64,15 @@ function getFailedFlag() {
   return { model: match[1], effort: match[2] };
 }
 
+function runInstaller(operation, options) {
+  try {
+    return operation(options);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}
+
 const asJson = args.includes("--json");
 const t3Home = getFlag("--t3-home", undefined);
 
@@ -127,7 +136,7 @@ if (cmd === "doctor") {
 }
 
 if (cmd === "init") {
-  const result = installToT3({
+  const result = runInstaller(installToT3, {
     t3Home,
     installWorkflows: args.includes("--workflows"),
     installMcp: !args.includes("--no-mcp"),
@@ -148,7 +157,7 @@ if (cmd === "init") {
 }
 
 if (cmd === "uninstall") {
-  const result = uninstallFromT3({
+  const result = runInstaller(uninstallFromT3, {
     t3Home,
     removeWorkflows: args.includes("--workflows"),
     removeRules: args.includes("--rules"),

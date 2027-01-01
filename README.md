@@ -42,6 +42,7 @@ node ./bin/t3-route.mjs recommend "Build responsive catalog modal" --role implem
 To use the CLI from anywhere, run `npm link` inside the repo (or install globally once published) so `t3-route` and `t3-smart-router-mcp` are on your `PATH`.
 
 > **Safe install:** `init` writes a backup at `$T3CODE_HOME/userdata/settings.json.bak`, preserves all existing MCP servers and settings, and only creates `$T3CODE_HOME/smart-router.config.json` if it does not already exist. Use `--dry-run` to preview changes first.
+> `init` and `uninstall` require any existing `settings.json` to be a valid JSON object, with or without a UTF-8 BOM. Invalid settings stop the command before it makes changes, including during `init --dry-run`.
 
 ## 4 MCP Tools
 

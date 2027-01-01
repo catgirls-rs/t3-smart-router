@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   GLOBAL_RULES_CONTENT,
   installToT3,
@@ -11,6 +13,9 @@ import {
   runDoctor,
   uninstallFromT3,
 } from "../src/installer.mjs";
+import { readUserConfig } from "../src/router-engine.mjs";
+
+const CLI_BIN = fileURLToPath(new URL("../bin/t3-route.mjs", import.meta.url));
 
 function makeTempT3Home() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "t3-sr-install-"));
@@ -57,8 +62,33 @@ function makeTempT3Home() {
   return home;
 }
 
+function makeInstallerHomes(t) {
+  const t3Home = makeTempT3Home();
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-sr-userhome-"));
+  t.after(() => {
+    fs.rmSync(t3Home, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+  return { t3Home, homeDir };
+}
+
+function runCli({ t3Home, homeDir }, ...args) {
+  return spawnSync(process.execPath, [CLI_BIN, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, T3CODE_HOME: t3Home, HOME: homeDir, USERPROFILE: homeDir },
+  });
+}
+
+function snapshotHome(dir) {
+  return Object.fromEntries(fs.readdirSync(dir, { recursive: true, withFileTypes: true }).map((entry) => {
+    const filePath = path.join(entry.parentPath, entry.name);
+    return [path.relative(dir, filePath), entry.isDirectory() ? null : fs.readFileSync(filePath)];
+  }));
+}
+
 test("installToT3 backs up settings, preserves existing MCP, installs workflows, passes doctor, and uninstalls cleanly", () => {
   const home = makeTempT3Home();
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-sr-userhome-"));
   try {
     // Dry run makes no changes
     const dry = installToT3({ t3Home: home, installWorkflows: true, dryRun: true });
@@ -91,7 +121,7 @@ test("installToT3 backs up settings, preserves existing MCP, installs workflows,
     fs.writeFileSync(path.join(home, "smart-router.config.json"), JSON.stringify({ verification: { mode: "smart" } }));
     installToT3({ t3Home: home, installWorkflows: true });
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, "smart-router.config.json"), "utf8")), { verification: { mode: "smart" } });
-    const configCheck = runDoctor({ t3Home: home }).checks.find((c) => c.name === "user-config");
+    const configCheck = runDoctor({ t3Home: home, homeDir }).checks.find((c) => c.name === "user-config");
     assert.ok(configCheck.detail.includes("verification=smart"));
 
     assert.equal(fs.existsSync(path.join(home, "workflows", "tri-model-delivery.ts")), true);
@@ -103,7 +133,7 @@ test("installToT3 backs up settings, preserves existing MCP, installs workflows,
     assert.ok(!triContent.includes("../src/router-engine.mjs"));
 
     // Doctor passes
-    const doctor = runDoctor({ t3Home: home });
+    const doctor = runDoctor({ t3Home: home, homeDir });
     assert.equal(doctor.ok, true);
     assert.equal(doctor.checks.find((c) => c.name === "mcp-registration").ok, true);
 
@@ -119,8 +149,67 @@ test("installToT3 backs up settings, preserves existing MCP, installs workflows,
     assert.equal(fs.existsSync(path.join(home, "workflows", "lib", "smart-router-engine.mjs")), false);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });
+
+test("install and uninstall preserve existing settings when settings.json starts with a BOM", (t) => {
+  const homes = makeInstallerHomes(t);
+  const settingsPath = path.join(homes.t3Home, "userdata", "settings.json");
+  const original = fs.readFileSync(settingsPath, "utf8");
+  const withBom = `\uFEFF${original}`;
+  fs.writeFileSync(settingsPath, withBom);
+
+  const readSettings = () => JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+  installToT3(homes);
+  assert.equal(fs.readFileSync(`${settingsPath}.bak`, "utf8"), withBom);
+  const { mcpServers, eagerMcpServers, ...otherSettings } = readSettings();
+  const expected = JSON.parse(original);
+  assert.deepEqual(otherSettings, { theme: expected.theme });
+  assert.deepEqual(mcpServers["existing-mcp"], expected.mcpServers["existing-mcp"]);
+  assert.deepEqual(eagerMcpServers, ["existing-mcp", "t3-smart-router"]);
+
+  installToT3(homes);
+  assert.equal(JSON.parse(fs.readFileSync(`${settingsPath}.bak`, "utf8")).theme, expected.theme);
+  fs.writeFileSync(settingsPath, `\uFEFF${fs.readFileSync(settingsPath, "utf8")}`);
+  uninstallFromT3(homes);
+  assert.deepEqual(readSettings(), expected);
+});
+
+test("readUserConfig accepts a UTF-8 BOM", (t) => {
+  const { t3Home } = makeInstallerHomes(t);
+  fs.writeFileSync(path.join(t3Home, "smart-router.config.json"), '\uFEFF{"budgetProfile":"api_budget"}');
+  assert.equal(readUserConfig({ t3Home }).budgetProfile, "api_budget");
+});
+
+for (const [description, content] of [
+  ["malformed JSON", '{"theme":"dark",}'],
+  ["an array", "[]"],
+  ["null", "null"],
+  ["a scalar", '"dark"'],
+]) {
+  test(`invalid settings (${description}) block init and uninstall before any write`, (t) => {
+    const homes = makeInstallerHomes(t);
+    const { t3Home, homeDir } = homes;
+    const settingsPath = path.join(t3Home, "userdata", "settings.json");
+    installToT3({ ...homes, installRules: true, installWorkflows: true });
+    fs.unlinkSync(path.join(t3Home, "smart-router.config.json"));
+    fs.writeFileSync(settingsPath, content);
+    const t3Before = snapshotHome(t3Home);
+    const homeBefore = snapshotHome(homeDir);
+
+    for (const args of [["init"], ["init", "--dry-run", "--no-mcp"], ["uninstall"]]) {
+      const result = runCli(homes, ...args, "--workflows", "--rules");
+      assert.equal(result.status, 1, `${args.join(" ")} should fail: ${result.stderr}`);
+      assert.equal(result.stdout, "");
+      assert.equal(result.stderr.trim().split(/\r?\n/).length, 1);
+      assert.ok(result.stderr.includes(settingsPath));
+      assert.match(result.stderr, /JSON object/);
+      assert.deepEqual(snapshotHome(t3Home), t3Before);
+      assert.deepEqual(snapshotHome(homeDir), homeBefore);
+    }
+  });
+}
 
 test("installToT3 --rules preserves user notes, is idempotent, updates doctor, and uninstalls cleanly", () => {
   const t3Home = makeTempT3Home();
