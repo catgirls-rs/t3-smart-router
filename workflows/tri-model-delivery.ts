@@ -94,6 +94,7 @@ const QuotaPlanSchema = Schema.Struct({
   detectedTaskType: Schema.String,
   plannerUseCase: Schema.String,
   implUseCase: Schema.String,
+  complexity: Schema.optional(Schema.String),
   avgWeeklyUsed: Schema.Number,
   pools: Schema.Array(PoolEntrySchema),
   newModelsDetected: Schema.Array(Schema.String),
@@ -203,7 +204,7 @@ function auditRulesFor(auditTier) {
   return auditTier === "full" ? ANTI_SYCOPHANCY_RULES : DIFF_SCOPED_AUDIT_RULES;
 }
 
-function getCrossFamilyAuditors(implLab, budgetProfile, auditTier = "light", preferred = null) {
+function getCrossFamilyAuditors(implLab, { budgetProfile, complexity }, auditTier = "light", preferred = null) {
   const config = readUserConfig();
   const benchmarks = readBenchmarks({ configOverride: config });
   const telemetry = readTelemetry();
@@ -219,6 +220,7 @@ function getCrossFamilyAuditors(implLab, budgetProfile, auditTier = "light", pre
       config,
       excludeLabs,
       budgetProfile: budgetProfile || config.budgetProfile || "pro_balanced",
+      complexity: complexity === "hard" ? "hard" : "normal",
       ...auditTierLimits(policy, auditTier),
     }).ranked;
 
@@ -247,6 +249,7 @@ function evaluateVerification({ input, quotaPlan, mode, role, implUseCase, imple
       telemetry: readTelemetry(),
       config,
       budgetProfile: quotaPlan.budgetProfile,
+      complexity: quotaPlan.complexity,
       scope: input.scope,
       risk: input.risk,
       interactive: input.interactive,
@@ -442,7 +445,7 @@ workflow(
           Effect.sync(() =>
             getCrossFamilyAuditors(
               execRun.chosen.lab,
-              quotaPlan.budgetProfile,
+              quotaPlan,
               auditTier,
               verification.recommendedAuditor,
             ),
@@ -475,6 +478,7 @@ workflow(
             model: execRun.chosen.model,
             useCase: "fast_iteration",
             role: "quick",
+            complexity: quotaPlan.complexity,
             success: true,
             ...(auditRun ? { auditClean: !auditRun.value.needsFixes } : {}),
             reason: execRun.chosen.reason,
@@ -675,7 +679,7 @@ workflow(
         Effect.sync(() =>
           getCrossFamilyAuditors(
             implRun.chosen.lab,
-            quotaPlan.budgetProfile,
+            quotaPlan,
             selectedAuditTier,
             verification.recommendedAuditor,
           ),
@@ -711,6 +715,7 @@ workflow(
           model: implRun.chosen.model,
           useCase: quotaPlan.implUseCase,
           role: "implementer",
+          complexity: quotaPlan.complexity,
           success: true,
           ...(auditRun ? { auditClean: !auditRun.value.needsFixes } : {}),
           reason: implRun.chosen.reason,

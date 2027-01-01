@@ -49,10 +49,34 @@ Registered automatically as `t3-smart-router` in `settings.json` (`eagerMcpServe
 
 | Tool | Purpose |
 | --- | --- |
-| `route_recommend` | Returns the ranked `model@effort` pair and a ready-to-use `delegateTarget` for `delegate_task`, plus top fallbacks, pool snapshots, and a `verification` verdict. |
+| `route_recommend` | Returns the ranked `model@effort` pair and a ready-to-use `delegateTarget` for `delegate_task`, plus top fallbacks, pool snapshots, and a `verification` verdict. Also returns `complexity`, `reserve`, and `leaseId`. |
 | `quota_status` | Summarizes 5h/session usage, weekly/cycle usage, hours to reset, and a weekly plan per pool: how much to spend per day, and whether to spend more, stay on track, or slow down. |
 | `route_record_outcome` | Records task success and clean-audit verdicts into `$T3CODE_HOME/smart-router-telemetry.json` for Bayesian re-ranking. |
 | `model_radar_check` | Zero-token scan comparing live provider caches against `data/model-benchmarks.json` to flag new slugs or stale scores. |
+
+## Easy, Normal, Hard
+
+Strong models are worth their cost only on work that needs them. Each task has a `complexity`:
+
+| `complexity` | When | What the router does |
+| --- | --- | --- |
+| `easy` | The change is known and cheap to check. | Takes the cheapest model that is good enough, even when quota is left over. |
+| `normal` | Several files, but a clear path. Use it when unsure. | Pays for a little more quality, and for much more when weekly quota would be left unused. |
+| `hard` | Unknown cause, real design, or an expensive error. | Pays for quality, and keeps high effort until the 5h window is almost used up. |
+
+Without it, the router infers it from scope and risk: a small safe change is `easy`, large or risky work is `hard`.
+
+- **Reserve.** The last 15% of each pool's weekly and 5h quota is kept for hard work, and released as the reset gets close. If nothing better is left, `reserve.advice` is `"defer"`, with the reset time in `reserve.until`. It is advice: a model is always returned. Change it with `hardWorkReservePct`.
+- **Retry.** After bad work, call again with `failedAttempt: { model, effort }`. The answer is stronger, or says `noUpgrade: true` when nothing better is available.
+- **Several threads at once.** Every chat thread shares one file of work in progress, so threads that route at the same moment spread over your pools. Pass `leaseId` to `route_record_outcome` to free the slot early; otherwise it expires after 10 minutes.
+
+```bash
+t3-route recommend "Change the timeout of the API from 30 to 60 seconds"
+t3-route recommend "Find why orders are charged twice" --complexity hard
+t3-route recommend "Build the orders page" --failed gpt-6.2-sol@high
+```
+
+See [the exact rules](./docs/BENCHMARKS.md#complexity).
 
 ## Weekly Pacing
 
@@ -60,7 +84,7 @@ Each subscription resets on its own day, so used percent alone is misleading: a 
 
 `paceRatio = (100 - weeklyUsed) / max(100 - elapsedWeeklyPct, 1)`
 
-Here that is `19 / 13 = 1.46`: quota will be left over, so the router prefers this pool and worries less about cost. At `1.5` or more it may also go one effort step higher, up to `xhigh`, except on the saver profiles. Below `1` it does the opposite. `t3-route status` shows the plan:
+Here that is `19 / 13 = 1.46`: quota will be left over, so the router prefers this pool and worries less about cost. At `1.5` or more, [hard work](#easy-normal-hard) may also go one effort step higher, up to `xhigh`, except on the saver profiles. Easy work never spends a surplus. Below `1` it does the opposite. `t3-route status` shows the plan:
 
 | `Plan` | `paceRatio` | Meaning |
 | --- | --- | --- |
@@ -78,6 +102,7 @@ Here that is `19 / 13 = 1.46`: quota will be left over, so the router prefers th
 ```bash
 t3-route status [--t3-home <path>] [--json]
 t3-route recommend "<task>" [--role planner|implementer|auditor|quick] [--type auto|...] [--profile pro_balanced|pro_saver|max_plan|max_quality|api_budget] [--exclude-lab <lab>] [--json]
+                   [--complexity auto|easy|normal|hard] [--failed <model@effort>]
                    [--scope auto|small|medium|large] [--risk auto|low|medium|high|critical] [--interactive] [--checks-pass] [--files <n>]
                    [--verify auto|smart_confirm|smart|off|always] [--audit-tier auto|light|full]
 t3-route radar [--t3-home <path>] [--json]
@@ -122,6 +147,8 @@ Set defaults under `verification` in the user config. See [docs/BENCHMARKS.md](.
 
 ## 5 Budget Profiles
 
+The 5h downgrade does not apply to [hard work](#easy-normal-hard); the emergency limit always does.
+
 | Profile | `efficiencyWeight` | Heavy Max Effort | Mid Max Effort | Workhorse Max Effort | 5h Downgrade / Emergency | Intended Plan |
 | --- | ---: | --- | --- | --- | --- | --- |
 | `pro_balanced` (default) | `3.4` | `high` | `high` | `xhigh` | `50%` / `75%` | Standard Pro tiers with tight 5h windows |
@@ -151,6 +178,7 @@ Keep personal preferences out of the repo defaults. See [`examples/smart-router.
     "debugging_audit": 80,
     "fast_iteration": 70
   },
+  "hardWorkReservePct": 15,
   "verification": {
     "mode": "smart_confirm",
     "lightAuditMaxEffort": "medium",
@@ -167,10 +195,13 @@ Keep personal preferences out of the repo defaults. See [`examples/smart-router.
 - `disabledInstances`: skip whole provider instances (e.g., `"claude-personal"`).
 - `poolRules`: restrict or weight specific pools (wildcards like `"*:3p"` supported) with `allowedRoles`, `allowedUseCases`, `maxEffort`, `maxParallel`, and `capacityWeight`. Built-in defaults keep `"*:3p"` conservative (`capacityWeight: 0.45`, `maxParallel: 1`) without blocking Antigravity-only setups.
 - `roleFloors`: override minimum effective benchmark score per task type before falling back.
+- `hardWorkReservePct`: share of each quota window kept for hard work (default `15`, `0` turns it off).
 - `verification`: audit policy (`mode`, confidence thresholds, `skip*` toggles, per-tier effort caps, and quota-stress limits). Omitted or invalid keys use the defaults.
 - `staleAfterDays`: days before `model-radar` treats benchmark data as stale (default `7`).
 
-In addition, the MCP server tracks short-lived in-memory **in-flight burst leases** to spread parallel `delegate_task` calls across pools before provider caches refresh, and `route_record_outcome` supports `failureType: "quality" | "quota" | "infra"` (auto-detected from `reason` when omitted) so quota/rate-limit walls never penalize model quality scores.
+The router also writes three local files in `$T3CODE_HOME`: `smart-router-leases.json` (work in progress), `smart-router-telemetry.json` (outcomes), and `smart-router-usage.jsonl` (quota readings from about the last 60 days; nothing uses them yet). The router never saves your task text; telemetry keeps only the `reason` a caller sends.
+
+In addition, `route_record_outcome` supports `failureType: "quality" | "quota" | "infra"` (auto-detected from `reason` when omitted) so quota/rate-limit walls never penalize model quality scores.
 
 ## Universal Provider & Multi-Account Discovery
 

@@ -3,6 +3,7 @@ import {
   auditTierLimits,
   BUDGET_PROFILES,
   buildRoutingPlan,
+  COMPLEXITY_LEVELS,
   computeQuotaAdjustment,
   rankModelsForUseCase,
   readBenchmarks,
@@ -11,9 +12,12 @@ import {
   readUserConfig,
   recordTelemetry,
   resolveAuditTier,
+  resolveLeasesPath,
   resolvePoolRule,
+  resolveUsageLogPath,
   resolveVerificationPolicy,
   RISK_LEVELS,
+  routeWarnings,
   scanModelRadar,
   SCOPE_LEVELS,
   toDelegateTarget,
@@ -21,29 +25,21 @@ import {
   VERIFICATION_MODES,
   weeklyPace,
 } from "./router-engine.mjs";
+import { createLeaseStore } from "./shared-state.mjs";
+import { logUsage } from "./usage-log.mjs";
 
 const SERVER_INFO = {
   name: "t3-smart-router",
-  version: "0.4.0",
+  version: "0.5.0",
 };
 
 const DEFAULT_LEASE_TTL_MS = 10 * 60 * 1000;
-const defaultInFlightState = [];
 
-function pruneAndCountLeases(state, nowMs) {
-  for (let i = state.length - 1; i >= 0; i -= 1) {
-    if (!state[i] || state[i].expiresAt <= nowMs) state.splice(i, 1);
-  }
-  const counts = {};
-  for (const lease of state) {
-    counts[lease.pool] = (counts[lease.pool] ?? 0) + 1;
-  }
-  return counts;
-}
-
-function releaseLease(state, modelKey) {
-  const idx = state.findIndex((l) => l.modelKey === modelKey);
-  if (idx !== -1) state.splice(idx, 1);
+function leaseStoreFor(opts) {
+  return createLeaseStore({
+    filePath: resolveLeasesPath(opts),
+    memory: Array.isArray(opts.inFlightState) ? opts.inFlightState : null,
+  });
 }
 
 export const SERVER_INSTRUCTIONS = [
@@ -56,6 +52,8 @@ export const SERVER_INSTRUCTIONS = [
   "- When `verification.shouldAudit` and `verification.confirmRequired` are both `true`: briefly ask the user before spawning the auditor, citing `verification.confirmPrompt` (or the reason, auditor `model@effort`, and burn). When `confirmRequired` is `false`, run the audit without asking.",
   "- To run an audit, use `verification.recommendedAuditor.delegateTarget`, or call `route_recommend` with `role: \"auditor\"`, `excludeLab` set to the implementer's lab, and `auditTier` (`\"light\"` = diff-only, capped at `medium`; `\"full\"` = deep audit, capped at `high`). Never audit an audit.",
   "- Call `quota_status` before parallel planning or whenever checking remaining 5h/weekly capacity across pools.",
+  "- Set `complexity` when you know it: `easy` = the change is known and cheap to check; `normal` = several files but a clear path; `hard` = unknown cause, real design, or an expensive error. When unsure, choose `normal`. If `reserve.active` is true, offer to defer work that can wait.",
+  "- After a quality failure, call `route_recommend` again with `failedAttempt: { model, effort }` to get something stronger. Pass the returned `leaseId` to `route_record_outcome`.",
   "- Never switch models mid-thread (preserves prompt cache); route per phase or delegated subtask instead.",
   "- After a delegated task finishes, call `route_record_outcome` with its outcome (`success`, and `auditClean` when audited) so routing improves from local telemetry.",
 ].join("\n");
@@ -125,6 +123,19 @@ export const TOOLS = [
           enum: ["auto", ...AUDIT_TIERS],
           description: "Only for role=auditor: light (diff-only, effort <= medium) or full (deep, effort <= high). Default: auto.",
         },
+        complexity: {
+          type: "string",
+          enum: COMPLEXITY_LEVELS,
+          description:
+            "easy: the change is known and cheap to check. normal: several files but a clear path. hard: unknown cause, real design, or an expensive error. Unsure: normal. Default: inferred from scope and risk.",
+        },
+        failedAttempt: {
+          type: "object",
+          description: "The model and effort that just gave bad work on this task. Asks for something stronger.",
+          properties: { model: { type: "string" }, effort: { type: "string" } },
+          required: ["model"],
+          additionalProperties: false,
+        },
       },
       required: ["task"],
       additionalProperties: false,
@@ -159,6 +170,8 @@ export const TOOLS = [
         },
         auditClean: { type: "boolean" },
         reason: { type: "string" },
+        complexity: { type: "string", enum: COMPLEXITY_LEVELS, description: "The complexity route_recommend returned." },
+        leaseId: { type: "string", description: "The leaseId route_recommend returned, to free that pool slot." },
       },
       required: ["instanceId", "model", "useCase", "success"],
       additionalProperties: false,
@@ -191,6 +204,7 @@ function summarizeCandidate(c) {
     effort: c.effort,
     turnBurn: c.turnBurn,
     effectiveBenchmarkScore: c.effectiveBenchmarkScore,
+    ...(c.creditedScore === undefined ? {} : { creditedScore: c.creditedScore }),
     efficiencyPenalty: c.efficiencyPenalty,
     quotaAdjustment: c.quotaAdjustment,
     inFlightPenalty: c.inFlightPenalty ?? 0,
@@ -204,11 +218,11 @@ function summarizeCandidate(c) {
 
 function handleQuotaStatus(opts = {}) {
   const nowMs = opts.nowFn ? opts.nowFn() : Date.now();
-  const state = Array.isArray(opts.inFlightState) ? opts.inFlightState : defaultInFlightState;
-  const inFlightByPool = pruneAndCountLeases(state, nowMs);
+  const inFlightByPool = leaseStoreFor(opts).count(nowMs);
   const config = readUserConfig(opts);
   const benchmarks = readBenchmarks({ ...opts, configOverride: config });
-  const live = readLiveProviderState({ ...opts, configOverride: config });
+  const live = readLiveProviderState({ ...opts, configOverride: config, nowMs });
+  logUsage(resolveUsageLogPath(opts), live.pools, nowMs);
   const activePools = Object.values(live.pools).filter((p) => p.available && p.hasUsageLimits !== false);
   const avgWeeklyUsed =
     activePools.length > 0
@@ -276,79 +290,83 @@ function handleRouteRecommend(args = {}, opts = {}) {
       : null;
 
   const nowMs = opts.nowFn ? opts.nowFn() : Date.now();
-  const state = Array.isArray(opts.inFlightState) ? opts.inFlightState : defaultInFlightState;
   const leaseTtlMs = typeof opts.leaseTtlMs === "number" ? opts.leaseTtlMs : DEFAULT_LEASE_TTL_MS;
-  const inFlightByPool = pruneAndCountLeases(state, nowMs);
-
-  const plan = buildRoutingPlan({
-    ...opts,
-    task,
-    taskType,
-    mode,
-    budgetProfile,
-    configOverride: config,
-    inFlightByPool,
-    nowMs,
-    role,
-    excludeLab,
-    scope: args.scope,
-    risk: args.risk,
-    interactive: args.interactive,
-    hasAutomatedChecks: args.hasAutomatedChecks,
-    filesChanged: args.filesChanged,
-    verificationMode: args.verificationMode,
-  });
-  const auditTier =
-    role === "auditor" ? resolveAuditTier(args.auditTier, plan.verification) : null;
-  let candidates = auditTier === "light" ? plan.auditorLight : (plan[role] ?? plan.implementer);
-
-  if (excludeLab) {
-    const benchmarks = readBenchmarks({ ...opts, configOverride: config });
-    const telemetry = readTelemetry(opts);
-    const liveState = readLiveProviderState({ ...opts, configOverride: config, nowMs });
-    const useCase =
-      role === "auditor"
-        ? plan.auditorUseCase
-        : role === "quick"
-          ? "fast_iteration"
-          : role === "planner"
-            ? plan.plannerUseCase
-            : plan.implUseCase;
-    const distinctLabs = Array.from(
-      new Set(
-        liveState.catalog.map((e) => benchmarks.models?.[e.model]?.lab).filter(Boolean),
-      ),
-    );
-    const otherLabs = distinctLabs.filter((l) => l !== excludeLab);
-    candidates = rankModelsForUseCase({
-      useCase,
-      role,
-      liveState,
-      benchmarks,
-      telemetry,
-      config,
-      excludeLabs: [excludeLab],
-      diversityBonusLabs: role === "auditor" ? otherLabs : [],
-      preferFast: role === "quick" || mode === "quick",
-      budgetProfile: plan.budgetProfile,
-      inFlightByPool,
-      ...(auditTier
-        ? auditTierLimits(resolveVerificationPolicy(benchmarks, config), auditTier)
-        : {}),
-    }).ranked.slice(0, 6);
-  }
-
-  const top = candidates[0];
-  if (!top) {
-    throw new Error("No eligible models available in ready provider caches.");
-  }
+  // Read everything first, so other processes only wait for the choice itself.
+  const benchmarks = readBenchmarks({ ...opts, configOverride: config });
+  const telemetry = readTelemetry(opts);
+  const liveState = readLiveProviderState({ ...opts, configOverride: config, nowMs });
+  logUsage(resolveUsageLogPath(opts), liveState.pools, nowMs);
 
   // Lease only the routed model; verification.recommendedAuditor may never run.
-  state.push({
-    pool: top.pool,
-    modelKey: `${top.instanceId}/${top.model}`,
-    expiresAt: nowMs + leaseTtlMs,
+  const { leaseId, plan, auditTier, candidates } = leaseStoreFor(opts).reserve(nowMs, leaseTtlMs, (inFlightByPool) => {
+    const plan = buildRoutingPlan({
+      ...opts,
+      task,
+      taskType,
+      mode,
+      budgetProfile,
+      configOverride: config,
+      benchmarksOverride: benchmarks,
+      telemetryOverride: telemetry,
+      liveStateOverride: liveState,
+      inFlightByPool,
+      nowMs,
+      role,
+      excludeLab,
+      scope: args.scope,
+      risk: args.risk,
+      interactive: args.interactive,
+      hasAutomatedChecks: args.hasAutomatedChecks,
+      filesChanged: args.filesChanged,
+      verificationMode: args.verificationMode,
+      complexity: args.complexity,
+      failedAttempt: args.failedAttempt,
+    });
+    const auditTier =
+      role === "auditor" ? resolveAuditTier(args.auditTier, plan.verification) : null;
+    let candidates = auditTier === "light" ? plan.auditorLight : (plan[role] ?? plan.implementer);
+
+    if (excludeLab) {
+      const useCase =
+        role === "auditor"
+          ? plan.auditorUseCase
+          : role === "quick"
+            ? "fast_iteration"
+            : role === "planner"
+              ? plan.plannerUseCase
+              : plan.implUseCase;
+      const distinctLabs = Array.from(
+        new Set(
+          liveState.catalog.map((e) => benchmarks.models?.[e.model]?.lab).filter(Boolean),
+        ),
+      );
+      const otherLabs = distinctLabs.filter((l) => l !== excludeLab);
+      candidates = rankModelsForUseCase({
+        useCase,
+        role,
+        liveState,
+        benchmarks,
+        telemetry,
+        config,
+        excludeLabs: [excludeLab],
+        diversityBonusLabs: role === "auditor" ? otherLabs : [],
+        preferFast: role === "quick" || mode === "quick",
+        budgetProfile: plan.budgetProfile,
+        inFlightByPool,
+        complexity: plan.complexity,
+        failedAttempt: plan.failedAttempt,
+        ...(auditTier
+          ? auditTierLimits(resolveVerificationPolicy(benchmarks, config), auditTier)
+          : {}),
+      }).ranked.slice(0, 6);
+    }
+    const top = candidates[0];
+    if (!top) {
+      throw new Error("No eligible models available in ready provider caches.");
+    }
+    return { plan, auditTier, candidates, pool: top.pool, modelKey: `${top.instanceId}/${top.model}` };
   });
+  const top = candidates[0];
 
   return {
     checkedAt: plan.checkedAt,
@@ -356,12 +374,16 @@ function handleRouteRecommend(args = {}, opts = {}) {
     mode,
     budgetProfile: plan.budgetProfile,
     detectedTaskType: plan.detectedTaskType,
+    complexity: plan.complexity,
+    complexitySource: plan.complexitySource,
     excludeLab,
     auditTier,
     avgWeeklyUsed: plan.avgWeeklyUsed,
     newModelsDetected: plan.newModelsDetected,
     recommended: summarizeCandidate(top),
     delegateTarget: toDelegateTarget(top),
+    leaseId,
+    ...routeWarnings(top),
     fallbacks: candidates.slice(1, 4).map(summarizeCandidate),
     pools: plan.pools,
     verification: plan.verification,
@@ -371,8 +393,10 @@ function handleRouteRecommend(args = {}, opts = {}) {
 function handleRecordOutcome(args = {}, opts = {}) {
   const instanceId = String(args.instanceId ?? "");
   const model = String(args.model ?? "");
-  const state = Array.isArray(opts.inFlightState) ? opts.inFlightState : defaultInFlightState;
-  releaseLease(state, `${instanceId}/${model}`);
+  leaseStoreFor(opts).release(
+    { leaseId: typeof args.leaseId === "string" ? args.leaseId : null, modelKey: `${instanceId}/${model}` },
+    opts.nowFn ? opts.nowFn() : Date.now(),
+  );
   return recordTelemetry(
     {
       instanceId,
@@ -383,6 +407,7 @@ function handleRecordOutcome(args = {}, opts = {}) {
       failureType: typeof args.failureType === "string" ? args.failureType : undefined,
       auditClean: typeof args.auditClean === "boolean" ? args.auditClean : undefined,
       reason: typeof args.reason === "string" ? args.reason : undefined,
+      complexity: args.complexity,
     },
     opts,
   );
@@ -483,10 +508,6 @@ export function handleRpcMessage(msg, opts = {}) {
 }
 
 export function startMcpServer(opts = {}) {
-  const sessionOpts = {
-    ...opts,
-    inFlightState: Array.isArray(opts.inFlightState) ? opts.inFlightState : [],
-  };
   let framingMode = null;
   let buffer = Buffer.alloc(0);
 
@@ -529,7 +550,7 @@ export function startMcpServer(opts = {}) {
         const bodyStr = buffer.subarray(headerEnd + endLen, msgEnd).toString("utf8");
         buffer = buffer.subarray(msgEnd);
         try {
-          const response = handleRpcMessage(JSON.parse(bodyStr), sessionOpts);
+          const response = handleRpcMessage(JSON.parse(bodyStr), opts);
           writeMessage(response);
         } catch (err) {
           process.stderr.write(`[t3-smart-router] invalid JSON body: ${err}\n`);
@@ -542,7 +563,7 @@ export function startMcpServer(opts = {}) {
         buffer = buffer.subarray(nlIdx + 1);
         if (!line) continue;
         try {
-          const response = handleRpcMessage(JSON.parse(line), sessionOpts);
+          const response = handleRpcMessage(JSON.parse(line), opts);
           writeMessage(response);
         } catch (err) {
           process.stderr.write(`[t3-smart-router] invalid JSON line: ${err}\n`);

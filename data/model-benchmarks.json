@@ -52,6 +52,7 @@
     "legal": 80,
     "finance": 80
   },
+  "hardWorkReservePct": 15,
   "adoptionPolicy": {
     "promoteMinGain": 2.5,
     "parityMinDelta": -1,

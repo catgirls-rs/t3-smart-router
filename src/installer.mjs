@@ -32,6 +32,8 @@ export const GLOBAL_RULES_CONTENT = [
   "- Smart verification: follow the `verification` verdict from `route_recommend`. `skip` / `self_check` = do NOT spawn a cross-family audit (rely on local checks or live user feedback). `shouldAudit` with `confirmRequired` = briefly ask the user (cite `verification.confirmPrompt`) before spending audit quota; without `confirmRequired`, run it directly.",
   "- To run an audit, use `verification.recommendedAuditor.delegateTarget`, or call `route_recommend` with `role: \"auditor\"`, `excludeLab` set to the implementer's lab, and `auditTier`: `light` (inspect only the diff, effort capped at `medium`) or `full` (deep audit, effort capped at `high`). Never audit an audit.",
   "- Call `quota_status` before planning parallel work or whenever checking 5h/weekly headroom across pools.",
+  "- Set `complexity` when you know it: `easy` = the change is known and cheap to check; `normal` = several files but a clear path; `hard` = unknown cause, real design, or an expensive error. When unsure, choose `normal`. If `reserve.active` is true, offer to defer work that can wait.",
+  "- After a quality failure, call `route_recommend` again with `failedAttempt: { model, effort }` to get something stronger. Pass the returned `leaseId` to `route_record_outcome`.",
   "- Never switch models mid-thread (preserves prompt caching); route per phase or delegated subtask instead.",
   "- For large multi-phase features or full audits, prefer the `tri-model-delivery` durable workflow when available.",
   "- After a delegated task finishes, call `route_record_outcome` with `success` (and `auditClean` if audited) so future recommendations adapt from local telemetry.",
