@@ -17,6 +17,10 @@ T3 Code's native fallback only switches from your default model to a fallback on
 
 `t3-smart-router` reads every ready provider cache in `$T3CODE_HOME/caches/*.json`, dynamically picks the optimal `(providerInstanceId, model, effort)` pair per subtask, equalizes usage across pools before resets, tracks local Bayesian outcomes, and alerts you when new models appear or benchmarks turn stale.
 
+## Not Only Code
+
+Every task is matched to one of 17 areas, in English or Spanish, and each area is scored from the public benchmarks that test it: backend, frontend, 3D, architecture, automation, debugging, quick edits, writing, translation, office documents, research, science and math, vision, health, legal, finance, and a general default. The best model for a contract is not the best one for an API, and a cheaper model wins when the quality gap does not justify the cost. See [how area scores work](./docs/BENCHMARKS.md#area-scores), including what is estimated.
+
 ## Quickstart
 
 ```bash

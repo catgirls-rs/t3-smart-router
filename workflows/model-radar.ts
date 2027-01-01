@@ -2,6 +2,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   buildRoutingPlan,
+  readBenchmarks,
   scanModelRadar,
   upsertBenchmarkModels,
 } from "../src/router-engine.mjs";
@@ -29,20 +30,17 @@ const RadarScanSchema = Schema.Struct({
   liveCatalogCount: Schema.Number,
 });
 
-const ScoreSetSchema = Schema.Struct({
-  backend_coding: Schema.Number,
-  frontend_ui: Schema.Number,
-  architecture_reasoning: Schema.Number,
-  workflows_orchestration: Schema.Number,
-  debugging_audit: Schema.Number,
-  fast_iteration: Schema.Number,
-});
-
 const EffortEvidenceSchema = Schema.Struct({
   effort: Schema.Literals(["low", "medium", "high", "xhigh", "max"]),
   aaIndex: Schema.Number,
   outputTokensK: Schema.NullOr(Schema.Number),
   costUsd: Schema.NullOr(Schema.Number),
+});
+
+const AreaEvidenceSchema = Schema.Struct({
+  benchmark: Schema.String,
+  effort: Schema.Literals(["low", "medium", "high", "xhigh", "max"]),
+  value: Schema.Number,
 });
 
 const ModelProposalSchema = Schema.Struct({
@@ -52,8 +50,8 @@ const ModelProposalSchema = Schema.Struct({
   tier: Schema.Literals(["frontier", "workhorse", "fast"]),
   verdict: Schema.Literals(["adopt_now", "canary", "ignore"]),
   evidenceSummary: Schema.String,
-  scores: ScoreSetSchema,
   efforts: Schema.Array(EffortEvidenceSchema),
+  evidence: Schema.Array(AreaEvidenceSchema),
 });
 
 const ResearchReportSchema = Schema.Struct({
@@ -62,10 +60,14 @@ const ResearchReportSchema = Schema.Struct({
 });
 
 // The benchmark file keys evidence by effort and omits unpublished values.
-function toBenchmarkEntry({ efforts, ...proposal }) {
-  if (efforts.length === 0) return proposal;
+function toBenchmarkEntry({ efforts, evidence, ...proposal }) {
+  const evidenceByBenchmark = {};
+  for (const { benchmark, effort, value } of evidence) {
+    evidenceByBenchmark[benchmark] = { ...evidenceByBenchmark[benchmark], [effort]: value };
+  }
   return {
     ...proposal,
+    evidence: evidenceByBenchmark,
     efforts: Object.fromEntries(
       efforts.map(({ effort, aaIndex, outputTokensK, costUsd }) => [
         effort,
@@ -159,6 +161,10 @@ workflow(
             .join("\n")
         : "- No new slugs; check for updated public benchmark scores across active models.";
 
+    const evidenceList = Object.entries(readBenchmarks().evidenceSources ?? {})
+      .map(([id, source]) => `- ${id}: ${source.label} (${source.url})`)
+      .join("\n");
+
     const research = yield* agent.try("research-benchmarks", {
       project: input.project ?? DEFAULT_SCRATCH_PROJECT,
       title: "Model Radar: benchmark research",
@@ -173,14 +179,15 @@ workflow(
         "Research public, verifiable benchmarks (do NOT invent numbers) for the following models detected in T3 Code:",
         modelList,
         "",
-        "Look up Artificial Analysis Intelligence Index v5.1+, FrontierCode 2.0+, Terminal-Bench 4.1+, WebDev Arena Elo, AutomationBench 1.5+, and API pricing per 1M tokens.",
+        "Look up API pricing per 1M tokens and these area benchmarks. Record each published result in evidence as { benchmark: <id>, effort, value }, in the benchmark's own unit and at the exact effort that was measured. Leave out anything you cannot find:",
+        evidenceList,
         "For every reasoning effort with a published result, also record its Artificial Analysis index, output tokens per task (thousands), and cost per task (USD). Model pages list them at artificialanalysis.ai/models/<slug>. Use null for a missing token count or cost, and an empty efforts array when nothing is published.",
         "Apply the adoption policy:",
         "- adopt_now: beats the current role champion by >= +2.5 pts, or ties (>= -1.0 pt) with >= 30% lower cost/burn.",
         "- canary: incomplete data or near-tie without clear cost advantage (trial for 5 runs).",
         "- ignore: dominated without cost or quota advantage.",
         "",
-        "Return { summary, proposals: [{ slug, label, lab, tier, verdict, evidenceSummary, scores, efforts: [{ effort, aaIndex, outputTokensK, costUsd }] }] } with 0-100 scores across all 6 use cases.",
+        "Return { summary, proposals: [{ slug, label, lab, tier, verdict, evidenceSummary, efforts: [{ effort, aaIndex, outputTokensK, costUsd }], evidence: [{ benchmark, effort, value }] }] }. The router computes the 0-100 area scores from this evidence; do not score models yourself.",
       ].join("\n"),
     });
 
@@ -188,7 +195,10 @@ workflow(
       return yield* stop(`Benchmark research failed: ${research.reason}`);
     }
 
-    const actionable = research.value.proposals.filter((p) => p.verdict !== "ignore");
+    // Without a published index there is nothing to score; the model stays an inferred canary.
+    const actionable = research.value.proposals.filter(
+      (p) => p.verdict !== "ignore" && p.efforts.length > 0,
+    );
     if (actionable.length === 0) {
       return {
         scan,

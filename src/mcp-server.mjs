@@ -298,7 +298,7 @@ function handleRouteRecommend(args = {}, opts = {}) {
     const liveState = readLiveProviderState({ ...opts, configOverride: config, nowMs });
     const useCase =
       role === "auditor"
-        ? "debugging_audit"
+        ? plan.auditorUseCase
         : role === "quick"
           ? "fast_iteration"
           : role === "planner"
@@ -367,7 +367,7 @@ function handleRecordOutcome(args = {}, opts = {}) {
     {
       instanceId,
       model,
-      useCase: String(args.useCase ?? "backend_coding"),
+      useCase: String(args.useCase ?? "general"),
       role: typeof args.role === "string" ? args.role : "delegate",
       success: args.success !== false,
       failureType: typeof args.failureType === "string" ? args.failureType : undefined,

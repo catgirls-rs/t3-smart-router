@@ -1,4 +1,5 @@
 import {
+  USE_CASES,
   auditTierLimits,
   buildRoutingPlan,
   evaluateVerificationPolicy,
@@ -119,15 +120,7 @@ const PayloadSchema = Schema.Struct({
   project: Schema.String,
   task: Schema.String,
   taskType: Schema.optional(
-    Schema.Literals([
-      "auto",
-      "backend_coding",
-      "frontend_ui",
-      "architecture_reasoning",
-      "workflows_orchestration",
-      "debugging_audit",
-      "fast_iteration",
-    ]),
+    Schema.Literals(["auto", ...USE_CASES]),
   ),
   mode: Schema.optional(Schema.Literals(["full", "quick", "audit"])),
   budgetProfile: Schema.optional(
