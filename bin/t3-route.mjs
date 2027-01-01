@@ -12,15 +12,17 @@ import {
   readTelemetry,
   readUserConfig,
   resolveAuditTier,
+  resolvePoolRule,
   resolveVerificationPolicy,
   RISK_LEVELS,
   scanModelRadar,
   SCOPE_LEVELS,
   toDelegateTarget,
   VERIFICATION_MODES,
+  weeklyPace,
 } from "../src/router-engine.mjs";
 
-const VERSION = "0.2.0";
+const VERSION = "0.4.0";
 const args = process.argv.slice(2);
 const cmd = args[0] ?? "--help";
 
@@ -147,29 +149,32 @@ if (cmd === "uninstall") {
 }
 
 if (cmd === "status") {
-  const live = readLiveProviderState({ t3Home });
+  const config = readUserConfig({ t3Home });
+  const benchmarks = readBenchmarks({ t3Home, configOverride: config });
+  const live = readLiveProviderState({ t3Home, configOverride: config });
   const active = Object.values(live.pools).filter((p) => p.available && p.hasUsageLimits !== false);
   const avg =
     active.length > 0
       ? Math.round((active.reduce((s, p) => s + p.weeklyUsed, 0) / active.length) * 10) / 10
       : 0;
   const rows = Object.entries(live.pools).map(([pool, p]) => {
-    const q = computeQuotaAdjustment(p, avg);
-    return { pool, ...p, quotaAdjustment: q.adjustment, quotaDetail: q.detail };
+    const q = computeQuotaAdjustment(p, avg, resolvePoolRule(pool, benchmarks, config));
+    return { pool, ...p, pace: weeklyPace(p), quotaAdjustment: q.adjustment, quotaDetail: q.detail };
   });
   if (asJson) {
     console.log(JSON.stringify({ checkedAt: live.checkedAt, avgWeeklyUsed: avg, pools: rows }, null, 2));
   } else {
     console.log(`T3 Code Quotas (${live.checkedAt}) | Avg weekly: ${avg}%`);
-    console.log("Pool                 | 5h    | Week  | Pace  | Reset   | Adj");
-    console.log("---------------------+-------+-------+-------+---------+-------");
+    console.log("Pool                 | 5h    | Week  | Reset   | Per day | Plan       | Adj");
+    console.log("---------------------+-------+-------+---------+---------+------------+-------");
     for (const r of rows) {
       const five = r.hasUsageLimits === false ? "  n/a" : `${r.fiveHourUsed}%`.padStart(5);
       const week = r.hasUsageLimits === false ? "  n/a" : `${r.weeklyUsed}%`.padStart(5);
-      const pace = r.paceDelta === null ? "  n/a" : `${r.paceDelta >= 0 ? "+" : ""}${r.paceDelta}%`.padStart(5);
       const hrs = r.hoursToWeeklyReset === null ? "    n/a" : `${r.hoursToWeeklyReset}h`.padStart(7);
+      const perDay = (r.pace ? `${r.pace.perDayPct}%` : "n/a").padStart(7);
+      const plan = (r.pace?.status.replace("_", " ") ?? "n/a").padEnd(10);
       const adj = `${r.quotaAdjustment >= 0 ? "+" : ""}${r.quotaAdjustment}`.padStart(6);
-      console.log(`${r.pool.padEnd(20)} | ${five} | ${week} | ${pace} | ${hrs} | ${adj}`);
+      console.log(`${r.pool.padEnd(20)} | ${five} | ${week} | ${hrs} | ${perDay} | ${plan} | ${adj}`);
     }
   }
   process.exit(0);

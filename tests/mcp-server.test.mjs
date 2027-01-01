@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +9,7 @@ import { handleRpcMessage } from "../src/mcp-server.mjs";
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MCP_BIN = path.resolve(TEST_DIR, "..", "bin", "t3-smart-router-mcp.mjs");
+const CLI_BIN = path.resolve(TEST_DIR, "..", "bin", "t3-route.mjs");
 
 function createMockHome() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "t3-sr-mcp-"));
@@ -148,7 +149,7 @@ test("MCP server works E2E with newline-delimited JSON-RPC", async () => {
     assert.equal(res.messages.length, 6);
 
     const init = res.messages.find((m) => m.id === 1).result;
-    assert.equal(init.serverInfo.version, "0.3.0");
+    assert.equal(init.serverInfo.version, "0.4.0");
     assert.equal(typeof init.instructions, "string");
     assert.ok(init.instructions.includes("route_recommend"));
     assert.ok(init.instructions.includes("delegateTarget"));
@@ -299,6 +300,45 @@ test("MCP server spreads consecutive parallel route_recommend calls and releases
 
     const qAfter = JSON.parse(res.messages.find((m) => m.id === 6).result.content[0].text);
     assert.equal(qAfter.pools.codex.inFlightCount, 0);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("quota_status and CLI status share the same weekly plan and pool rules", () => {
+  const home = createMockHome();
+  try {
+    const cachePath = path.join(home, "caches", "codex.json");
+    const codex = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+    // Half the week left, 90% of the quota left
+    codex.usageLimits.windows[1].resetsAt = new Date(Date.now() + 84 * 3600_000).toISOString();
+    fs.writeFileSync(cachePath, JSON.stringify(codex));
+    fs.writeFileSync(
+      path.join(home, "caches", "other.json"),
+      JSON.stringify({ ...codex, instanceId: "other", usageLimits: { windows: [{ id: "secondary", kind: "weekly", usedPercent: 10 }] } }),
+    );
+    fs.writeFileSync(
+      path.join(home, "smart-router.config.json"),
+      JSON.stringify({ poolRules: { codex: { capacityWeight: 0.5 } } }),
+    );
+
+    const res = handleRpcMessage(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "quota_status", arguments: {} } },
+      { t3Home: home, inFlightState: [] },
+    );
+    const quota = JSON.parse(res.result.content[0].text);
+    assert.deepEqual(quota.pools.codex.pace, { ratio: 1.8, status: "spend_more", perDayPct: 25.7 });
+    assert.equal(quota.pools.other.pace, null);
+    assert.match(quota.summary, /codex: spend ~25\.7%\/day \(spend more\)/);
+    assert.doesNotMatch(quota.summary, /other: spend/);
+
+    const cli = (...flags) => spawnSync(process.execPath, [CLI_BIN, "status", "--t3-home", home, ...flags], { encoding: "utf8" }).stdout;
+    const row = JSON.parse(cli("--json")).pools.find((p) => p.pool === "codex");
+    assert.deepEqual(row.pace, quota.pools.codex.pace);
+    assert.equal(row.quotaAdjustment, quota.pools.codex.quotaAdjustment);
+    const table = cli();
+    assert.match(table, /^codex .*25\.7% \| spend more/m);
+    assert.match(table, /^other .*n\/a \| n\/a/m);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

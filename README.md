@@ -15,7 +15,7 @@ T3 Code's native fallback only switches from your default model to a fallback on
 1. **Unbalanced quota burn** — one pool hits its 5-hour or weekly wall while another resets unused.
 2. **Overspending effort** — `max` can cost several times more than `low` for a small gain, and the gain differs by model. Claude Opus 5.6 keeps 59 of its 65 index points at `low` for about an eighth of the cost, while GPT-6.3 Astra drops from 61 to 39. The router uses [published per-effort data](./docs/BENCHMARKS.md#effort-calibration--turnburn) for each model.
 
-`t3-smart-router` reads every ready provider cache in `$T3CODE_HOME/caches/*.json`, dynamically picks the optimal `(providerInstanceId, model, effort)` pair per subtask, equalizes usage across pools before resets, tracks local Bayesian outcomes, and alerts you when new models appear or benchmarks turn stale.
+`t3-smart-router` reads every ready provider cache in `$T3CODE_HOME/caches/*.json`, dynamically picks the optimal `(providerInstanceId, model, effort)` pair per subtask, paces each pool so its weekly quota is used up by its reset (not lost, not gone early), tracks local Bayesian outcomes, and alerts you when new models appear or benchmarks turn stale.
 
 ## Not Only Code
 
@@ -50,9 +50,28 @@ Registered automatically as `t3-smart-router` in `settings.json` (`eagerMcpServe
 | Tool | Purpose |
 | --- | --- |
 | `route_recommend` | Returns the ranked `model@effort` pair and a ready-to-use `delegateTarget` for `delegate_task`, plus top fallbacks, pool snapshots, and a `verification` verdict. |
-| `quota_status` | Summarizes 5h/session usage, weekly/cycle usage, pace delta, hours to reset, and equalizer adjustments across all active pools. |
+| `quota_status` | Summarizes 5h/session usage, weekly/cycle usage, hours to reset, and a weekly plan per pool: how much to spend per day, and whether to spend more, stay on track, or slow down. |
 | `route_record_outcome` | Records task success and clean-audit verdicts into `$T3CODE_HOME/smart-router-telemetry.json` for Bayesian re-ranking. |
 | `model_radar_check` | Zero-token scan comparing live provider caches against `data/model-benchmarks.json` to flag new slugs or stale scores. |
+
+## Weekly Pacing
+
+Each subscription resets on its own day, so used percent alone is misleading: a pool at 81% with 87% of its week gone has quota to spare. One number compares quota left with time left:
+
+`paceRatio = (100 - weeklyUsed) / max(100 - elapsedWeeklyPct, 1)`
+
+Here that is `19 / 13 = 1.46`: quota will be left over, so the router prefers this pool and worries less about cost. At `1.5` or more it may also go one effort step higher, up to `xhigh`, except on the saver profiles. Below `1` it does the opposite. `t3-route status` shows the plan:
+
+| `Plan` | `paceRatio` | Meaning |
+| --- | --- | --- |
+| `spend more` | above `1.15` (and under 92% used) | Quota will be lost at the reset. |
+| `on track` | `0.87` to `1.15` | Keep going. |
+| `slow down` | below `0.87` | Quota will run out early. |
+| `n/a` | unknown | No reset time; the pool is compared with the average instead. |
+
+`Per day` is how much weekly quota to spend each day to finish at the reset.
+
+**Limit:** the 5h window bounds how fast a surplus can be spent, and the router does not model that. A large surplus close to the reset may be impossible to finish. See [the exact rules](./docs/BENCHMARKS.md#weekly-pacing-formula).
 
 ## CLI Commands
 
@@ -88,7 +107,7 @@ The verdict combines task risk and scope (detected in English and Spanish), whet
 | `always` | Audits every task: `full` for critical risk or large scope, otherwise `light`. |
 
 - **Explicit requests win.** Asking for an audit, code review, or second opinion runs one in any mode, without a confirmation prompt.
-- **Quota stress.** When the auditor's pool reaches `70%` of its 5h window or `85%` weekly, light audits become `self_check` and critical full audits become `light`. The weekly limit is ignored in the expiry-harvest window (reset within 28h), when leftover quota would be lost anyway. With no usable cross-family auditor, the verdict is `self_check`.
+- **Quota stress.** When the auditor's pool reaches `70%` of its 5h window or `85%` weekly, light audits become `self_check` and critical full audits become `light`. The weekly limit is ignored when the pool's [plan](#weekly-pacing) is `on track` or `spend more`, because its quota lasts until the reset, unless `92%` is already used. With no usable cross-family auditor, the verdict is `self_check`.
 - **Saver profiles.** `pro_saver` and `api_budget` skip optional light audits on low/medium risk.
 - **Pins win over caps.** A model listed in `forcedEfforts` keeps its pinned effort even in a light audit.
 
@@ -108,7 +127,7 @@ Set defaults under `verification` in the user config. See [docs/BENCHMARKS.md](.
 | `pro_balanced` (default) | `3.4` | `high` | `high` | `xhigh` | `50%` / `75%` | Standard Pro tiers with tight 5h windows |
 | `pro_saver` | `5.5` | `medium` | `medium` | `high` | `35%` / `60%` | End-of-week conservation |
 | `max_plan` | `2.0` | `xhigh` (`high` if `5h >= 50%`) | `xhigh` | `xhigh` | `65%` / `85%` | High-capacity subscriptions (Max / Pro+) |
-| `max_quality` | `1.4` | `xhigh` (`high` if `5h >= 35%` or `wk >= 70%`) | `xhigh` | `xhigh` | `65%` / `85%` | Critical launches when quota is fresh |
+| `max_quality` | `1.4` | `xhigh` (`high` if `5h >= 35%` or the weekly plan is `slow down`) | `xhigh` | `xhigh` | `65%` / `85%` | Critical launches when quota is fresh |
 | `api_budget` | `6.2` | `medium` | `medium` | `high` | `40%` / `65%` | Pay-per-token API cost control |
 
 ## User Configuration (`$T3CODE_HOME/smart-router.config.json`)
