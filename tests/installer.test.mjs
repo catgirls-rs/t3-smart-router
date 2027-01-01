@@ -268,3 +268,56 @@ test("installToT3 --rules preserves user notes, is idempotent, updates doctor, a
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
+
+for (const [description, markers] of [
+  ["unmatched start", [RULES_START_MARKER]],
+  ["unmatched end", [RULES_END_MARKER]],
+  ["reversed", [RULES_END_MARKER, RULES_START_MARKER]],
+  ["repeated start", [RULES_START_MARKER, RULES_START_MARKER, RULES_END_MARKER]],
+  ["repeated end", [RULES_START_MARKER, RULES_END_MARKER, RULES_END_MARKER]],
+  ["two pairs", [RULES_START_MARKER, RULES_END_MARKER, RULES_START_MARKER, RULES_END_MARKER]],
+]) {
+  test(`install and uninstall preserve rule files with ${description} markers`, (t) => {
+    const homes = makeInstallerHomes(t);
+    const codexPath = path.join(homes.homeDir, ".codex", "AGENTS.md");
+    const claudePath = path.join(homes.homeDir, ".claude", "CLAUDE.md");
+    const original = Buffer.from(["\uFEFF# Notes\r\n", ...markers, "Always run tests.\r\n"].join("\r\n"));
+    fs.mkdirSync(path.dirname(codexPath));
+    fs.writeFileSync(codexPath, original);
+
+    const assertSkipped = (result) => {
+      assert.deepEqual(fs.readFileSync(codexPath), original);
+      assert.equal(result.warnings?.length, 1);
+      assert.ok(result.warnings[0].includes(codexPath));
+    };
+    const dry = installToT3({ ...homes, installRules: true, dryRun: true });
+    assert.deepEqual(fs.readFileSync(codexPath), original);
+    assert.equal(fs.existsSync(claudePath), false);
+    assertSkipped(installToT3({ ...homes, installRules: true }));
+    assertSkipped(dry);
+    assert.ok(fs.readFileSync(claudePath, "utf8").includes(GLOBAL_RULES_CONTENT));
+    assert.match(runDoctor(homes).checks.find((c) => c.name === "global-rules").detail, /^2\/3 installed/);
+    assertSkipped(uninstallFromT3({ ...homes, removeRules: true }));
+    assert.equal(fs.existsSync(claudePath), false);
+  });
+}
+
+test("init and uninstall print a warning for a rule file they skip", (t) => {
+  const homes = makeInstallerHomes(t);
+  const rulePath = path.join(homes.homeDir, ".codex", "AGENTS.md");
+  fs.mkdirSync(path.dirname(rulePath));
+  const original = `${RULES_START_MARKER}\nAlways run tests.\n`;
+  fs.writeFileSync(rulePath, original);
+
+  for (const command of ["init", "uninstall"]) {
+    const result = runCli(homes, command, "--rules");
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /warning/i);
+    assert.ok(result.stderr.includes(rulePath));
+
+    const jsonResult = runCli(homes, command, "--rules", "--json");
+    assert.equal(jsonResult.status, 0, jsonResult.stderr);
+    assert.ok(JSON.parse(jsonResult.stdout).warnings.some((warning) => warning.includes(rulePath)));
+    assert.equal(fs.readFileSync(rulePath, "utf8"), original);
+  }
+});

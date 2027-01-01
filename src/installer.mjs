@@ -50,12 +50,20 @@ function getGlobalRuleTargets(homeDir) {
   ];
 }
 
-function hasManagedBlock(filePath) {
-  if (!fs.existsSync(filePath)) return false;
-  const text = fs.readFileSync(filePath, "utf8");
+function findManagedBlock(text) {
   const start = text.indexOf(RULES_START_MARKER);
   const end = text.indexOf(RULES_END_MARKER);
-  return start !== -1 && end !== -1 && end > start;
+  const malformed = (start !== -1 || end !== -1) && (
+    start === -1 || end <= start ||
+    start !== text.lastIndexOf(RULES_START_MARKER) || end !== text.lastIndexOf(RULES_END_MARKER)
+  );
+  return { start, end, malformed };
+}
+
+function hasManagedBlock(filePath) {
+  if (!fs.existsSync(filePath)) return false;
+  const { start, malformed } = findManagedBlock(fs.readFileSync(filePath, "utf8"));
+  return !malformed && start !== -1;
 }
 
 function upsertManagedBlock(filePath, block, { dryRun = false } = {}) {
@@ -63,9 +71,9 @@ function upsertManagedBlock(filePath, block, { dryRun = false } = {}) {
   let mode = "create";
   if (fs.existsSync(filePath)) {
     const existing = fs.readFileSync(filePath, "utf8");
-    const start = existing.indexOf(RULES_START_MARKER);
-    const end = existing.indexOf(RULES_END_MARKER);
-    if (start !== -1 && end !== -1 && end > start) {
+    const { start, end, malformed } = findManagedBlock(existing);
+    if (malformed) return "skipped";
+    if (start !== -1) {
       const afterEnd = end + RULES_END_MARKER.length;
       next = `${existing.slice(0, start)}${block}${existing.slice(afterEnd)}`;
       mode = "update";
@@ -88,9 +96,9 @@ function upsertManagedBlock(filePath, block, { dryRun = false } = {}) {
 function removeManagedBlock(filePath) {
   if (!fs.existsSync(filePath)) return null;
   const existing = fs.readFileSync(filePath, "utf8");
-  const start = existing.indexOf(RULES_START_MARKER);
-  const end = existing.indexOf(RULES_END_MARKER);
-  if (start === -1 || end === -1 || end <= start) return null;
+  const { start, end, malformed } = findManagedBlock(existing);
+  if (malformed) return "skipped";
+  if (start === -1) return null;
 
   const before = existing.slice(0, start).replace(/[ \t]+\n*$/, "").trimEnd();
   const after = existing.slice(end + RULES_END_MARKER.length).replace(/^\r?\n+/, "");
@@ -244,9 +252,14 @@ export function installToT3({
   }
 
   const ruleFiles = [];
+  const warnings = [];
   if (installRules) {
     for (const target of getGlobalRuleTargets(homeDir)) {
       const mode = upsertManagedBlock(target.path, GLOBAL_RULES_CONTENT, { dryRun });
+      if (mode === "skipped") {
+        warnings.push(`Skipped ${target.path} because its t3-smart-router markers are malformed.`);
+        continue;
+      }
       ruleFiles.push({ label: target.label, path: target.path, mode });
       actions.push(`${mode === "create" ? "Create" : mode === "update" ? "Update" : "Append"} global rule block in ${target.path}`);
     }
@@ -266,6 +279,7 @@ export function installToT3({
     rulesInstalled: installRules,
     ruleFiles,
     actions,
+    warnings,
   };
 }
 
@@ -274,6 +288,7 @@ export function uninstallFromT3({ t3Home, homeDir, removeWorkflows = false, remo
   const settingsPath = path.join(home, "userdata", "settings.json");
   const workflowsDir = path.join(home, "workflows");
   const actions = [];
+  const warnings = [];
 
   const settings = readSettings(settingsPath);
   if (settings) {
@@ -312,13 +327,15 @@ export function uninstallFromT3({ t3Home, homeDir, removeWorkflows = false, remo
   if (removeRules) {
     for (const target of getGlobalRuleTargets(homeDir)) {
       const outcome = removeManagedBlock(target.path);
-      if (outcome) {
+      if (outcome === "skipped") {
+        warnings.push(`Skipped ${target.path} because its t3-smart-router markers are malformed.`);
+      } else if (outcome) {
         actions.push(`${outcome === "deleted" ? "Deleted" : "Removed managed block from"} ${target.path}`);
       }
     }
   }
 
-  return { ok: true, t3Home: home, actions };
+  return { ok: true, t3Home: home, actions, warnings };
 }
 
 export function runDoctor({ t3Home, homeDir } = {}) {

@@ -66,7 +66,11 @@ function getFailedFlag() {
 
 function runInstaller(operation, options) {
   try {
-    return operation(options);
+    const result = operation(options);
+    if (!asJson) {
+      for (const warning of result.warnings) console.warn(`Warning: ${warning}`);
+    }
+    return result;
   } catch (error) {
     console.error(error.message);
     process.exit(1);

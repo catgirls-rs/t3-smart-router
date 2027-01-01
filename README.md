@@ -31,6 +31,8 @@ node ./bin/t3-route.mjs init --workflows --rules
 
 Passing `--rules` adds a small, marker-fenced auto-routing block to `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, and `~/.gemini/GEMINI.md` (scoped to activate only when `t3-smart-router` MCP tools are available in the session), while the MCP server also advertises routing guidance via `initialize.instructions`. Together, your orchestrator automatically calls `route_recommend` -> `delegate_task` without needing manual prompt reminders.
 
+If a rule file has unmatched, reversed, or repeated markers, `init --rules` and `uninstall --rules` skip it and warn with the file path.
+
 Check your setup (read-only):
 
 ```bash
