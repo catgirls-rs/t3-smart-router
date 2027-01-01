@@ -175,7 +175,7 @@ test("a fuller pool near its reset beats a less used one that is ahead of schedu
   assert.equal(pick(unknown), "ahead");
 });
 
-test("weekly surplus raises effort, deficit lowers it, and the 5h and caller caps still win", () => {
+test("weekly surplus raises effort for hard work, deficit lowers it for the rest, and caps still win", () => {
   const pick = (pool, extra = {}) => rankModelsForUseCase({
     useCase: "architecture_reasoning",
     liveState: {
@@ -188,17 +188,23 @@ test("weekly surplus raises effort, deficit lowers it, and the 5h and caller cap
   }).ranked[0].effort;
   const surplus = (fiveHourUsed) => pacedPool(10, 60, fiveHourUsed);
 
-  assert.equal(pick(surplus(5)), "xhigh");
-  assert.equal(pick(pacedPool(50, 50)), "high");
+  const hard = { complexity: "hard" };
+
+  assert.equal(pick(surplus(5), hard), "xhigh");
+  // Normal work may use the surplus too, but never the extra effort step
+  assert.equal(pick(surplus(5)), "high");
+  assert.equal(pick(pacedPool(50, 50), hard), "high");
   // 60% used is under the old 75% threshold, but far too much for 20% of the week
   assert.equal(pick(pacedPool(60, 20)), "medium");
+  assert.equal(pick(pacedPool(60, 20), hard), "high");
 
   assert.equal(pick(surplus(55)), "medium");
-  assert.equal(pick(surplus(80)), "low");
-  assert.equal(pick(surplus(5), { effortCap: "medium" }), "medium");
-  assert.equal(pick(surplus(5), { preferFast: true }), "medium");
+  assert.equal(pick(surplus(55), hard), "high");
+  assert.equal(pick(surplus(80), hard), "low");
+  assert.equal(pick(surplus(5), { ...hard, effortCap: "medium" }), "medium");
+  assert.equal(pick(surplus(5), { ...hard, preferFast: true }), "medium");
   // Someone on a saver profile chose to save, even with quota to spare
-  assert.equal(pick(surplus(5), { budgetProfile: "pro_saver" }), "medium");
+  assert.equal(pick(surplus(5), { ...hard, budgetProfile: "pro_saver" }), "medium");
 });
 
 test("5h stress downgrades heavy models and respects pro_balanced/pro_saver/max_plan caps", () => {
@@ -902,7 +908,7 @@ test("quick work stops paying for quality past its cap; non-code work is audited
   assert.deepEqual([contract.plannerUseCase, contract.auditorUseCase], ["legal", "legal"]);
 });
 
-test("Opus 5.6 drops to low once the 5h window is half used, and orchestrators pay their planner's cost", () => {
+test("Opus 5.6 keeps high for hard work until the 5h emergency, and orchestrators pay their planner's cost", () => {
   const pick = (model, pool, fiveHourUsed, allowedEfforts) => rankModelsForUseCase({
     useCase: "backend_coding",
     liveState: {
@@ -911,10 +917,12 @@ test("Opus 5.6 drops to low once the 5h window is half used, and orchestrators p
     },
     benchmarks: readBenchmarks({ configOverride: {} }),
     telemetry: { stats: {} },
+    complexity: "hard",
   }).ranked[0];
   const efforts = ["low", "medium", "high", "xhigh", "max"];
   assert.equal(pick("claude-opus-5-6", "claudeAgent", 10, efforts).effort, "high");
-  assert.equal(pick("claude-opus-5-6", "claudeAgent", 60, efforts).effort, "low");
+  assert.equal(pick("claude-opus-5-6", "claudeAgent", 60, efforts).effort, "high");
+  assert.equal(pick("claude-opus-5-6", "claudeAgent", 76, efforts).effort, "low");
   assert.ok(pick("gemini-pro-orchestrator-neon", "antigravity:gemini", 10).turnBurn > 3);
 });
 

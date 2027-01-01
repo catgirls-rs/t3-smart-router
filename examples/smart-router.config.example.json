@@ -23,6 +23,7 @@
     "debugging_audit": 80,
     "fast_iteration": 70
   },
+  "hardWorkReservePct": 15,
   "verification": {
     "mode": "smart_confirm",
     "minConfidenceToSkip": 84,

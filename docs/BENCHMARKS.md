@@ -104,7 +104,7 @@ Scores at `high` effort (`~` estimated, `?` general):
 | `legal` | 82.6~ | 94.5~ | 81.9~ | 78.7~ | 83.9~ | 80.6~ | 77.9? |
 | `finance` | 88.2~ | 86.4~ | 83.1~ | 83.4~ | 77.4~ | 82.7~ | 77.9? |
 
-**Optimization.** The area score is only the quality half. The route is still `score + efficiencyPenalty + quota + telemetry`, so a cheaper model wins whenever the quality gap is smaller than the cost gap. `areaScoreCaps.fast_iteration = 78` stops quick tasks from paying for quality they cannot use.
+**Optimization.** The area score is only the quality half. The route is still `score + efficiencyPenalty + quota + telemetry`, so a cheaper model wins whenever the quality gap is smaller than the cost gap. [Complexity](#complexity) limits how much of the score counts. `areaScoreCaps.fast_iteration = 78` stops quick tasks from paying for quality they cannot use.
 
 **Limits**
 
@@ -156,9 +156,59 @@ The exponent was fitted on the five efforts where both values are published. Lea
 
 `efficiencyPenalty = -log2(1 + turnBurn) × efficiencyWeight × burnSensitivity`
 
-`burnSensitivity` increases automatically as session (`5h`) usage climbs (`0.85` at `<25%`, `1.25` at `<50%`, `2.0` at `<75%`, `3.0` at `>=75%`). It is then divided by `clamp(paceRatio, 0.5, 2)`, so cost matters less when [weekly quota](#weekly-pacing-formula) would be left over and more when it would run out early. If the reset time is unknown, it adds `+0.6` at weekly usage `>= 75%` and drops by 15% (not below `0.75`) under `20%`.
+`burnSensitivity` increases automatically as session (`5h`) usage climbs (`0.85` at `<25%`, `1.25` at `<50%`, `2.0` at `<75%`, `3.0` at `>=75%`). It is then divided by `clamp(paceRatio, 0.5, 2)`, so cost matters less when [weekly quota](#weekly-pacing-formula) would be left over and more when it would run out early. If the reset time is unknown, it adds `+0.6` at weekly usage `>= 75%` and drops by 15% (not below `0.75`) under `20%`. [Complexity](#complexity) changes some of these limits.
 
-The router picks the highest `effectiveBenchmarkScore + efficiencyPenalty` among efforts that still clear `roleFloors[useCase]`, unless the user explicitly pins an effort in `smart-router.config.json` (`forcedEfforts`).
+The router picks the highest `creditedScore + efficiencyPenalty` among efforts that still clear `roleFloors[useCase]`, unless the user explicitly pins an effort in `smart-router.config.json` (`forcedEfforts`).
+
+## Complexity
+
+All the differences live in one table, `COMPLEXITY_POLICY` in `src/router-engine.mjs`:
+
+| Rule | `easy` | `normal` | `hard` |
+| --- | --- | --- | --- |
+| Floor | area floor `- 8` (no change for `fast_iteration`) | area floor | area floor |
+| Score that counts (`creditedScore`) | up to the floor | up to the floor `+ 3`, and up to `+ 12` with a weekly surplus | all of it |
+| `paceRatio` used for cost | at most `1` | at most `2` | at most `2` |
+| `burnSensitivity` | no limit | no limit | at most `0.7` |
+| Extra effort step at `paceRatio >= 1.5` | no | no | yes |
+| Lower effort at the 5h downgrade limit or on a `slow_down` week | yes | yes | no |
+| Lower effort at the 5h emergency limit | yes | yes | yes |
+| Penalty inside the hard work reserve | `-30` | `-30` | `0` |
+| Near-tie: the cheapest wins within | `1` | `0.5` | `0.1` |
+
+**Weekly surplus.** Normal work gets `9 × clamp((paceRatio - 1) / 0.5, 0, 1)` extra points of credit, per pool. Quota that would be lost at the reset buys better work, and the extra disappears as soon as the pool is back on track.
+
+The cap only affects ranking. `effectiveBenchmarkScore` is always the real score. Because near-ties go to the cheapest option, the first candidate can have a slightly lower `totalScore` than the second.
+
+**Inferred value**, first match wins:
+
+| Condition | Complexity |
+| --- | --- |
+| Role or mode `quick` | `easy` |
+| Large scope, or high/critical risk that is not small scope | `hard` |
+| Small scope, low/medium risk | `easy` |
+| Anything else | `normal` |
+
+Planners and auditors use `hard` when the task is hard, otherwise `normal`. An explicit `complexity` always wins for the role it was asked for.
+
+**Hard work reserve.** `hardWorkReservePct` (default `15`) applies to the weekly and the 5h window. A pool is inside its reserve when the quota left is at or below it. The weekly reserve shrinks in a straight line to `0` over the last 24h before the reset, and the 5h reserve over the last 60 minutes. With an unknown reset it stays whole.
+
+**Retry.** `failedAttempt` raises an inferred complexity by one level. Only candidates that score above the failed pair count as meeting the floor, and `areaScoreCaps` are ignored, since the failure showed that quality mattered. If nothing scores higher, the best other model is returned with `noUpgrade: true`.
+
+**Order.** Usable pools before exhausted ones, then candidates that meet the floor, then `totalScore`.
+
+**Example.** Pools on track at 5% of their 5h window:
+
+| Task area | `easy` | `normal` | `hard` |
+| --- | --- | --- | --- |
+| `backend_coding`, three subscriptions | `gpt-6.1-terra@high` (`0.35x`) | `gpt-6.2-sol@xhigh` (`0.81x`) | `claude-opus-5-6@high` (`2.75x`) |
+| `backend_coding`, only Claude | `claude-sonnet-5-6@low` (`0.66x`) | `claude-sonnet-5-6@high` (`1.75x`) | `claude-opus-5-6@high` (`2.75x`) |
+
+**Limits**
+
+- **Inference reads words, not the code.** Length alone never makes a task `hard`, but words such as "platform" do. Pass `complexity` when you know it.
+- **Quota can outweigh quality between pools.** With very different quotas, hard work can go to a pool with quota to spare and get a model that scores slightly lower than the one normal work gets elsewhere. This happened in about 1% of random quota mixes, mostly in `research_facts`, by at most 3 points.
+- **Cheaper implementers get more audits.** Normal work now often goes to a model below the confidence needed to skip an audit, so more light audits are offered. Passing checks (`hasAutomatedChecks`) or small scope still skip them.
 
 ## Weekly Pacing Formula
 
@@ -177,13 +227,25 @@ For each active pool with usage-limit telemetry:
 3. **Weekly pace:** `clamp(log2(paceRatio) × 10, -12, +12)`.
 4. **Unknown reset:** without a reset time, compare with the average pool instead: `clamp(-(weeklyUsed - avgWeeklyUsed) × 0.3, -10, +12)`.
 
+An exhausted pool (step 1) always sorts after usable ones, even if nothing else meets the floor.
+
 `capacityWeight` in `poolRules` scales steps 3 and 4 when they are positive. Total adjustment is clamped to `[-18, +14]` (except hard walls at `-60`).
 
 **Example.** A pool is 81% used, 87% of its week is gone, and 22h are left. `paceRatio = 19 / 13 = 1.46`, so the status is `spend_more`, the plan is to spend the remaining 19%, and the adjustment is `log2(1.46) × 10 = +5.5`. Another pool is 60% used at 43% of its week: `40 / 57 = 0.70`, `slow_down`, `-5.1`. The first pool wins even though it is fuller.
 
-**Effort.** `slow_down` lowers the maximum effort of heavy models by one step. A ratio of `1.5` or more raises the maximum effort by one step, never above `xhigh`, except in `pro_saver` and `api_budget`. The 5h, quick-work, pool, and audit caps apply afterwards, so they still win.
+**Effort.** `slow_down` lowers the maximum effort of heavy models by one step, except for hard work. For hard work, a ratio of `1.5` or more raises the maximum effort by one step, never above `xhigh`, except in `pro_saver` and `api_budget`. The 5h, quick-work, pool, and audit caps apply afterwards, so they still win.
 
 **Limit.** The 5h window bounds how fast a surplus can be spent, and the router does not model it. `perDayPct` can be more than the 5h windows allow in a day.
+
+## Shared State
+
+Each chat thread runs its own router process, so what they share lives in files under `$T3CODE_HOME`:
+
+- **Leases** (`smart-router-leases.json`): counting work in progress, choosing, and reserving happen under one lock file. Each lease costs its pool `-6`, up to `-18`, and lasts 10 minutes or until `route_record_outcome`.
+- **Telemetry** (`smart-router-telemetry.json`): updates use the same kind of lock.
+- **Usage log** (`smart-router-usage.jsonl`): one line when a quota reading changes, kept about 60 days and at most 4 MB. No averages are computed yet, because resets, gaps, and use outside the router would make them wrong.
+
+A lock left by a crashed process, or older than 5 seconds, is removed. After waiting 2 seconds the router goes on without the lock: it still returns a model, with `leaseId: null`.
 
 ## Telemetry & Diversity
 
@@ -206,7 +268,7 @@ High confidence requires a score `>= 84`, a margin `>= 5` over the floor, and no
 
 | Condition | Decision |
 | --- | --- |
-| Quick mode or `fast_iteration`, risk not critical | `skip` |
+| Quick mode, `fast_iteration`, or `easy` complexity, risk not critical | `skip` |
 | Interactive, risk not critical, scope not large | `self_check` |
 | Small scope, low/medium risk | `skip` |
 | Small scope, high risk, high confidence, checks pass | `self_check` |

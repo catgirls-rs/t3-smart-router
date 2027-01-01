@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveAreaScore } from "./area-scores.mjs";
+import { readJson as safeReadJson, withFileLock, writeJson as safeWriteJson } from "./shared-state.mjs";
 
 export { calibrateBenchmarks, resolveAreaScore } from "./area-scores.mjs";
 
@@ -87,6 +88,51 @@ export const DEFAULT_VERIFICATION_POLICY = Object.freeze({
   downgradeUnderStress: true,
 });
 
+/**
+ * Everything that differs between an easy, a normal, and a hard task. Ranking reads this table and
+ * never branches on the level's name.
+ */
+export const COMPLEXITY_POLICY = Object.freeze({
+  easy: {
+    floorOffset: -8,
+    creditAboveFloor: 0,
+    surplusCredit: 0,
+    maxPaceRatio: 1,
+    maxBurnSensitivity: Infinity,
+    surplusEffortStep: false,
+    earlyDowngrades: true,
+    reservePenalty: -30,
+    nearTie: 1,
+  },
+  normal: {
+    floorOffset: 0,
+    creditAboveFloor: 3,
+    surplusCredit: 9,
+    maxPaceRatio: 2,
+    maxBurnSensitivity: Infinity,
+    surplusEffortStep: false,
+    earlyDowngrades: true,
+    reservePenalty: -30,
+    nearTie: 0.5,
+  },
+  hard: {
+    floorOffset: 0,
+    creditAboveFloor: Infinity,
+    surplusCredit: 0,
+    maxPaceRatio: 2,
+    maxBurnSensitivity: 0.7,
+    surplusEffortStep: true,
+    earlyDowngrades: false,
+    reservePenalty: 0,
+    nearTie: 0.1,
+  },
+});
+export const COMPLEXITY_LEVELS = Object.keys(COMPLEXITY_POLICY);
+
+const DEFAULT_HARD_WORK_RESERVE_PCT = 15;
+const WEEKLY_RESERVE_FADE_HOURS = 24;
+const FIVE_HOUR_RESERVE_FADE_HOURS = 1;
+
 const EFFORT_OPTION_IDS = ["thought_level", "effort", "reasoningEffort"];
 
 const SESSION_WINDOW_IDS = new Set(["five_hour", "primary", "session"]);
@@ -145,19 +191,13 @@ export function weeklyPace(pool) {
   };
 }
 
-function safeReadJson(filePath, fallback) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
-  } catch {
-    return fallback;
-  }
-}
-
-function safeWriteJson(filePath, payload) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + "\n", "utf8");
-  fs.renameSync(tmpPath, filePath);
+/**
+ * Highest score that still counts for this difficulty. A pool about to leave weekly quota unused
+ * may spend it on more quality, in full once it has 1.5 times the quota its remaining time needs.
+ */
+function creditCap(policy, floor, pool) {
+  const surplus = clamp(((weeklyPace(pool)?.ratio ?? 1) - 1) / 0.5, 0, 1);
+  return floor + policy.creditAboveFloor + policy.surplusCredit * surplus;
 }
 
 export function resolveT3Home(t3Home) {
@@ -166,6 +206,14 @@ export function resolveT3Home(t3Home) {
 
 export function resolveConfigPath({ t3Home, configPath } = {}) {
   return configPath || path.join(resolveT3Home(t3Home), "smart-router.config.json");
+}
+
+export function resolveLeasesPath({ t3Home } = {}) {
+  return path.join(resolveT3Home(t3Home), "smart-router-leases.json");
+}
+
+export function resolveUsageLogPath({ t3Home } = {}) {
+  return path.join(resolveT3Home(t3Home), "smart-router-usage.jsonl");
 }
 
 export function resolveTelemetryPath({ t3Home, telemetryPath } = {}) {
@@ -189,6 +237,10 @@ function sanitizeVerificationConfig(raw) {
     if (valid) clean[key] = value;
   }
   return clean;
+}
+
+function isPercent(value) {
+  return Number.isFinite(value) && value >= 0 && value <= 100;
 }
 
 export function readUserConfig({ t3Home, configPath } = {}) {
@@ -216,6 +268,7 @@ export function readUserConfig({ t3Home, configPath } = {}) {
         ? raw.roleFloors
         : {},
     verification: sanitizeVerificationConfig(raw.verification),
+    hardWorkReservePct: isPercent(raw.hardWorkReservePct) ? raw.hardWorkReservePct : undefined,
     staleAfterDays:
       typeof raw.staleAfterDays === "number" && Number.isFinite(raw.staleAfterDays) && raw.staleAfterDays > 0
         ? raw.staleAfterDays
@@ -320,8 +373,12 @@ export function classifyFailureType(entry) {
 }
 
 export function recordTelemetry(entry, opts = {}) {
-  const nowIso = new Date().toISOString();
   const telemetryPath = resolveTelemetryPath(opts);
+  return withFileLock(`${telemetryPath}.lock`, () => updateTelemetry(entry, telemetryPath, opts));
+}
+
+function updateTelemetry(entry, telemetryPath, opts) {
+  const nowIso = new Date().toISOString();
   const data = readTelemetry({ ...opts, telemetryPath, telemetryOverride: undefined });
   if (!data.stats || typeof data.stats !== "object") data.stats = {};
   if (!Array.isArray(data.recent)) data.recent = [];
@@ -367,6 +424,7 @@ export function recordTelemetry(entry, opts = {}) {
     modelKey,
     useCase,
     role: entry.role ?? "unknown",
+    complexity: COMPLEXITY_LEVELS.includes(entry.complexity) ? entry.complexity : null,
     success: entry.success !== false,
     failureType,
     auditClean: typeof entry.auditClean === "boolean" ? entry.auditClean : null,
@@ -448,6 +506,23 @@ function normalizeTaskText(task) {
 function words(list) {
   return new RegExp(`(?<![\\p{L}\\p{N}_])(?:${list.replaceAll("\\w", "[\\p{L}\\p{N}_]")})(?![\\p{L}\\p{N}_])`, "u");
 }
+
+const SYSTEM_NOUNS =
+  "systems?|apis?|(?:micro)?services?|databases?|schemas?|backends?|architectures?|sistemas?|(?:micro)?servicios?|bases? de datos|esquemas?|arquitecturas?";
+// Words between "design" and what is designed. A preposition ends the object: in "design the page for
+// the API", the page is what gets designed.
+const DESIGN_OBJECT = "(?:(?!(?:for|of|in|on|with|to|and|para|de|del|en|con|y)\\s)[^\\s.,;:]+\\s+){0,4}?";
+const SYSTEM_DESIGN_RE = words(
+  [
+    `(?:re)?design(?:s|ed|ing)?\\s+${DESIGN_OBJECT}(?:${SYSTEM_NOUNS})`,
+    `(?:re)?dise[nñ](?:a|ar|ando|e|emos)\\s+${DESIGN_OBJECT}(?:${SYSTEM_NOUNS})`,
+    `dise[nñ]o\\s+(?:de\\s+|del\\s+)?(?:la\\s+|las\\s+|los\\s+|una?\\s+)?(?:${SYSTEM_NOUNS})`,
+    `(?:${SYSTEM_NOUNS}) design`,
+  ].join("|"),
+);
+const VISUAL_DESIGN_RE = words(
+  "ui|ux|css|tailwind|visual(?:es)?|responsive|landing|pages?|p[aá]ginas?|layouts?|logos?|icons?|[ií]conos?|cards?|tarjetas?|buttons?|bot[oó]n(?:es)?|mockups?|design systems?|sistemas? de dise[nñ]o",
+);
 
 export function classifyTaskType(task) {
   // Classify strictly on task text so repo paths like "acme-web" never bias toward frontend_ui.
@@ -592,6 +667,14 @@ export function classifyTaskType(task) {
       best = { useCase: rule.useCase, hits };
     }
   }
+  // "design" alone counts as visual and "API" as code, but designing a system is architecture.
+  if (
+    ["frontend_ui", "backend_coding", "general"].includes(best.useCase) &&
+    SYSTEM_DESIGN_RE.test(text) &&
+    !VISUAL_DESIGN_RE.test(text)
+  ) {
+    return "architecture_reasoning";
+  }
   return best.useCase;
 }
 
@@ -733,6 +816,7 @@ function summarizePool(sessionWindows, weeklyWindows, nowMs) {
     weeklyUsed: week.used,
     usedPercent: round1(Math.max(five.used, week.used)),
     fiveHourResetsAt: five.resetsAt,
+    hoursToFiveHourReset: five.hoursToReset,
     weeklyResetsAt: week.resetsAt,
     elapsedWeeklyPct: week.elapsedPct,
     hoursToWeeklyReset: week.hoursToReset,
@@ -863,8 +947,52 @@ export function inferProvisionalProfile(slug, benchmarks) {
   };
 }
 
+function isHardWalled(pool) {
+  return !pool || !pool.available || pool.fiveHourUsed >= 95 || pool.weeklyUsed >= 98;
+}
+
+/**
+ * The part of a pool's quota kept for hard work, when what is left has fallen inside it. Close to a
+ * reset there is nothing left to save for, so the reserve fades to zero. Null outside the reserve.
+ */
+export function hardWorkReserve(pool, reservePct = DEFAULT_HARD_WORK_RESERVE_PCT) {
+  if (!pool || pool.hasUsageLimits === false) return null;
+  const windows = [
+    { name: "weekly", used: pool.weeklyUsed, hours: pool.hoursToWeeklyReset, fade: WEEKLY_RESERVE_FADE_HOURS, resetsAt: pool.weeklyResetsAt },
+    { name: "5h", used: pool.fiveHourUsed, hours: pool.hoursToFiveHourReset, fade: FIVE_HOUR_RESERVE_FADE_HOURS, resetsAt: pool.fiveHourResetsAt },
+  ].filter(({ used, hours, fade }) => {
+    const reserve = reservePct * (typeof hours === "number" ? clamp(hours / fade, 0, 1) : 1);
+    return reserve > 0 && 100 - used <= reserve;
+  });
+  if (windows.length === 0) return null;
+  return {
+    detail: windows.map(({ name, used }) => `${round1(100 - used)}% ${name} left`).join(", "),
+    // Both windows must reset before the pool is free again.
+    until: windows.map((w) => w.resetsAt).filter(Boolean).sort().at(-1) ?? null,
+  };
+}
+
+/**
+ * Warnings about the chosen candidate: even the best one would spend quota kept for hard work, or
+ * nothing available beats the attempt that failed.
+ */
+export function routeWarnings(candidate) {
+  const { reserve, beatsFailure } = candidate;
+  return {
+    reserve: reserve
+      ? {
+          active: true,
+          advice: "defer",
+          until: reserve.until,
+          message: `The best option is low on quota (${candidate.pool}: ${reserve.detail}), and the rest is kept for hard work. If this task can wait, do it after the reset.`,
+        }
+      : { active: false },
+    ...(beatsFailure ? {} : { noUpgrade: true }),
+  };
+}
+
 export function computeQuotaAdjustment(pool, avgWeeklyUsed, poolRule = {}) {
-  if (!pool || !pool.available || pool.fiveHourUsed >= 95 || pool.weeklyUsed >= 98) {
+  if (isHardWalled(pool)) {
     return { adjustment: -60, detail: "hard-wall" };
   }
   if (pool.hasUsageLimits === false) {
@@ -978,7 +1106,11 @@ export function evaluateBestEffortForModel({
   forcedEffort = null,
   poolMaxEffort = null,
   effortCap = null,
+  complexity = "normal",
+  failedAttempt = null,
 }) {
+  const policy = COMPLEXITY_POLICY[complexity];
+  const maxCredit = creditCap(policy, floor, pool);
   const profiles = benchmarks.budgetProfiles ?? {};
   const profileCfg = profiles[budgetProfile] ?? profiles.pro_balanced ?? {
     efficiencyWeight: 3.4,
@@ -995,10 +1127,10 @@ export function evaluateBestEffortForModel({
   const weeklyTight = (threshold) => (pace ? pace.status === "slow_down" : weekly >= threshold);
 
   let burnSensitivity = fiveHour < 25 ? 0.85 : fiveHour < 50 ? 1.25 : fiveHour < 75 ? 2.0 : 3.0;
-  if (pace) burnSensitivity /= clamp(pace.ratio, 0.5, 2);
+  if (pace) burnSensitivity /= clamp(pace.ratio, 0.5, policy.maxPaceRatio);
   else if (weekly >= 75) burnSensitivity += 0.6;
-  else if (weekly < 20) burnSensitivity = Math.max(0.75, burnSensitivity * 0.85);
-  burnSensitivity = round2(burnSensitivity);
+  else if (weekly < 20 && policy.maxPaceRatio > 1) burnSensitivity = Math.max(0.75, burnSensitivity * 0.85);
+  burnSensitivity = round2(Math.min(burnSensitivity, policy.maxBurnSensitivity));
 
   const hasSelector = Boolean(
     entry.effortOptionId && Array.isArray(entry.allowedEfforts) && entry.allowedEfforts.length > 0,
@@ -1029,7 +1161,7 @@ export function evaluateBestEffortForModel({
       : (profileCfg.maxEffortMid ?? "high");
 
   // Spend a clear surplus on quality. This runs first so every cap below still wins.
-  if (pace?.ratio >= 1.5 && !SAVER_PROFILES.has(budgetProfile) && effortIndex(maxEffort) < effortIndex("xhigh")) {
+  if (policy.surplusEffortStep && pace?.ratio >= 1.5 && !SAVER_PROFILES.has(budgetProfile) && effortIndex(maxEffort) < effortIndex("xhigh")) {
     maxEffort = STANDARD_EFFORTS[effortIndex(maxEffort) + 1];
   }
   if (budgetProfile === "max_plan" && isHeavy && fiveHour >= 50) {
@@ -1040,10 +1172,10 @@ export function evaluateBestEffortForModel({
   }
   if (fiveHour >= profileCfg.sessionEmergencyThreshold) {
     maxEffort = capEffort(maxEffort, isHeavy ? "low" : "medium");
-  } else if (fiveHour >= profileCfg.sessionDowngradeThreshold) {
+  } else if (policy.earlyDowngrades && fiveHour >= profileCfg.sessionDowngradeThreshold) {
     maxEffort = capEffort(maxEffort, isHeavy ? "medium" : "high");
   }
-  if (weeklyTight(75) && isHeavy) {
+  if (policy.earlyDowngrades && weeklyTight(75) && isHeavy) {
     maxEffort = stepDownEffort(maxEffort, 1);
   }
   if (preferFast || useCase === "fast_iteration") {
@@ -1065,12 +1197,14 @@ export function evaluateBestEffortForModel({
       candidateEfforts = [entry.allowedEfforts[0]];
     }
   }
+  const untried = candidateEfforts.filter((eff) => entry.model !== failedAttempt?.model || eff !== failedAttempt.effort);
+  if (untried.length > 0) candidateEfforts = untried;
 
   const evaluated = candidateEfforts.map((eff) => {
     const { turnBurn } = resolveEffortBurn(modelSlug, eff, benchmarks, baseCostIndex);
     const { score: effectiveBenchmarkScore, basis: scoreBasis } = scoreAt(eff);
     const efficiencyPenalty = round1(-Math.log2(1 + turnBurn) * profileCfg.efficiencyWeight * burnSensitivity);
-    const netValue = round1(effectiveBenchmarkScore + efficiencyPenalty);
+    const netValue = round1(Math.min(effectiveBenchmarkScore, maxCredit) + efficiencyPenalty);
     return {
       effort: eff,
       options: [{ id: entry.effortOptionId, value: eff }],
@@ -1080,18 +1214,40 @@ export function evaluateBestEffortForModel({
       efficiencyPenalty,
       burnSensitivity,
       netValue,
-      meetsFloor: effectiveBenchmarkScore >= floor,
     };
   });
 
-  const floorPassing = evaluated.filter((e) => e.meetsFloor);
-  const pickPool = floorPassing.length > 0 ? floorPassing : evaluated;
-  pickPool.sort((a, b) => {
-    if (b.netValue !== a.netValue) return b.netValue - a.netValue;
-    return a.turnBurn - b.turnBurn;
-  });
+  const reachesFloor = evaluated.filter((e) => e.effectiveBenchmarkScore >= floor);
+  const beatsFailure = evaluated.filter((e) => !(e.effectiveBenchmarkScore <= failedAttempt?.score));
+  const both = reachesFloor.filter((e) => beatsFailure.includes(e));
+  const pickPool = [both, reachesFloor, beatsFailure].find((list) => list.length > 0) ?? evaluated;
+  return orderByValue(pickPool, (e) => e.netValue, policy.nearTie)[0];
+}
 
-  return pickPool[0];
+/** Best value first, but among options within `nearTie` of the best one left, the cheapest goes first. */
+function orderByValue(items, valueOf, nearTie) {
+  const rest = [...items];
+  const ordered = [];
+  while (rest.length > 0) {
+    const best = Math.max(...rest.map(valueOf));
+    const next = rest
+      .filter((item) => best - valueOf(item) <= nearTie + 1e-9)
+      .sort((a, b) => a.turnBurn - b.turnBurn || b.effectiveBenchmarkScore - a.effectiveBenchmarkScore)[0];
+    ordered.push(next);
+    rest.splice(rest.indexOf(next), 1);
+  }
+  return ordered;
+}
+
+// Scores one model profile for one area, including the head start given to a model we know little about.
+function areaScorer(slug, useCase, benchmarks) {
+  const profile = benchmarks.models?.[slug] ?? inferProvisionalProfile(slug, benchmarks);
+  const scoringProfile = benchmarks.models?.[profile.templateUsed] ?? profile;
+  const scoreAt = (effort) => {
+    const { score, basis } = resolveAreaScore(scoringProfile, useCase, effort, benchmarks);
+    return { score: round1(clamp(score + (profile.scoreBonus ?? 0), 0, 100)), basis };
+  };
+  return { profile, scoreAt };
 }
 
 export function rankModelsForUseCase({
@@ -1107,20 +1263,31 @@ export function rankModelsForUseCase({
   budgetProfile = "pro_balanced",
   inFlightByPool = {},
   effortCap = null,
+  complexity = "normal",
+  failedAttempt = null,
 }) {
+  const level = COMPLEXITY_LEVELS.includes(complexity) ? complexity : "normal";
+  const policy = COMPLEXITY_POLICY[level];
   const activePools = Object.values(liveState.pools).filter((p) => p.available && p.hasUsageLimits !== false);
   const avgWeeklyUsed =
     activePools.length > 0
       ? round1(activePools.reduce((sum, p) => sum + p.weeklyUsed, 0) / activePools.length)
       : 0;
 
-  const floor = benchmarks.roleFloors?.[useCase] ?? 75;
+  // An area with a score cap already has a floor set for easy work.
+  const floorOffset = benchmarks.areaScoreCaps?.[useCase] === undefined ? policy.floorOffset : 0;
+  const floor = (benchmarks.roleFloors?.[useCase] ?? 75) + floorOffset;
+  const reservePct = config.hardWorkReservePct ?? benchmarks.hardWorkReservePct ?? DEFAULT_HARD_WORK_RESERVE_PCT;
+  // Area caps say extra quality is wasted. A failure proves it was not, so compare without them.
+  const scoring = failedAttempt ? { ...benchmarks, areaScoreCaps: {} } : benchmarks;
+  const failed = failedAttempt
+    ? { ...failedAttempt, score: areaScorer(failedAttempt.model, useCase, scoring).scoreAt(failedAttempt.effort).score }
+    : null;
   const ranked = [];
   const restrictedFallback = [];
 
   for (const entry of liveState.catalog) {
-    const known = benchmarks.models?.[entry.model];
-    const profile = known ?? inferProvisionalProfile(entry.model, benchmarks);
+    const { profile, scoreAt } = areaScorer(entry.model, useCase, scoring);
     const lab = profile.lab ?? inferLabFromSlug(entry.model);
     if (excludeLabs.includes(lab)) continue;
 
@@ -1133,11 +1300,6 @@ export function rankModelsForUseCase({
     );
     const isRestricted = disallowedByRole || disallowedByUseCase;
 
-    const scoringProfile = benchmarks.models?.[profile.templateUsed] ?? profile;
-    const scoreAt = (effort) => {
-      const { score, basis } = resolveAreaScore(scoringProfile, useCase, effort, benchmarks);
-      return { score: round1(clamp(score + (profile.scoreBonus ?? 0), 0, 100)), basis };
-    };
     const offeredEfforts = entry.effortOptionId && entry.allowedEfforts?.length > 0 ? entry.allowedEfforts : [null];
     const benchmarkScore = Math.max(...offeredEfforts.map((eff) => scoreAt(eff).score));
     const baseCostIndex = typeof profile.baseCostIndex === "number" ? profile.baseCostIndex : 1.5;
@@ -1158,8 +1320,12 @@ export function rankModelsForUseCase({
       forcedEffort,
       poolMaxEffort: typeof poolRule.maxEffort === "string" ? poolRule.maxEffort : null,
       effortCap,
+      complexity: level,
+      failedAttempt: failed,
     });
 
+    const reserve = policy.reservePenalty === 0 ? null : hardWorkReserve(pool, reservePct);
+    const reservePenalty = reserve ? policy.reservePenalty : 0;
     const quota = computeQuotaAdjustment(pool, avgWeeklyUsed, poolRule);
     const activeOnPool = Math.max(0, Number(inFlightByPool?.[entry.pool] ?? 0));
     let inFlightPenalty = 0;
@@ -1175,11 +1341,15 @@ export function rankModelsForUseCase({
     const modelKey = `${entry.instanceId}/${entry.model}`;
     const telemetryAdjustment = computeTelemetryAdjustment(telemetry, modelKey, useCase);
     const diversityBonus = diversityBonusLabs.includes(lab) ? 6 : 0;
-    const meetsFloor = effPick.effectiveBenchmarkScore >= floor;
+    const trueScore = effPick.effectiveBenchmarkScore;
+    const creditedScore = round1(Math.min(trueScore, creditCap(policy, floor, pool)));
+    const beatsFailure = !(trueScore <= failed?.score);
+    const meetsFloor = trueScore >= floor && beatsFailure;
     const totalScore = round1(
-      effPick.effectiveBenchmarkScore +
+      creditedScore +
         effPick.efficiencyPenalty +
         quota.adjustment +
+        reservePenalty +
         inFlightPenalty +
         telemetryAdjustment +
         diversityBonus,
@@ -1187,15 +1357,17 @@ export function rankModelsForUseCase({
 
     const reasonParts = [
       `${effPick.effort} (burn=${effPick.turnBurn}x, eff=${effPick.efficiencyPenalty})`,
-      `bench=${effPick.effectiveBenchmarkScore}/${benchmarkScore}${effPick.scoreBasis === "measured" ? "" : ` ${effPick.scoreBasis}`}`,
+      `bench=${trueScore}/${benchmarkScore}${creditedScore < trueScore ? ` credited=${creditedScore}` : ""}${effPick.scoreBasis === "measured" ? "" : ` ${effPick.scoreBasis}`}`,
       `quota=${quota.adjustment >= 0 ? "+" : ""}${quota.adjustment} (${entry.pool}:${pool?.weeklyUsed ?? 100}%w/${pool?.fiveHourUsed ?? 100}%5h, ${quota.detail})`,
     ];
+    if (reserve) reasonParts.push(`reserve=${reservePenalty} (${reserve.detail}, kept for hard work)`);
     if (burstDetail) reasonParts.push(burstDetail);
     if (isRestricted) reasonParts.push("pool-restricted-fallback");
     if (forcedEffort && effPick.effort === forcedEffort) reasonParts.push("pinned");
     if (telemetryAdjustment !== 0) reasonParts.push(`tel=${telemetryAdjustment >= 0 ? "+" : ""}${telemetryAdjustment}`);
     if (diversityBonus > 0) reasonParts.push(`div=+${diversityBonus}`);
-    if (!meetsFloor) reasonParts.push(`below-floor(<${floor})`);
+    if (trueScore < floor) reasonParts.push(`below-floor(<${floor})`);
+    if (!beatsFailure) reasonParts.push(`not-above-failed(${failed.model}@${failed.effort ?? "auto"}=${failed.score})`);
     if (profile.isNewProvisional) reasonParts.push("new-canary");
 
     const baseLabel = profile.label ?? entry.cacheName ?? entry.model;
@@ -1215,15 +1387,19 @@ export function rankModelsForUseCase({
       turnBurn: effPick.turnBurn,
       baseCostIndex,
       benchmarkScore,
-      effectiveBenchmarkScore: effPick.effectiveBenchmarkScore,
+      effectiveBenchmarkScore: trueScore,
+      ...(creditedScore < trueScore ? { creditedScore } : {}),
       scoreBasis: effPick.scoreBasis,
       efficiencyPenalty: effPick.efficiencyPenalty,
       quotaAdjustment: quota.adjustment,
+      hardWalled: isHardWalled(pool),
+      reserve,
       inFlightPenalty,
       telemetryAdjustment,
       diversityBonus,
       totalScore,
       meetsFloor,
+      beatsFailure,
       isNewProvisional: Boolean(profile.isNewProvisional),
       reason: reasonParts.join(" | "),
     };
@@ -1232,14 +1408,21 @@ export function rankModelsForUseCase({
     else ranked.push(candidate);
   }
 
-  const finalList = ranked.length > 0 ? ranked : restrictedFallback;
-  finalList.sort((a, b) => {
-    if (a.meetsFloor !== b.meetsFloor) return a.meetsFloor ? -1 : 1;
-    if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
-    return b.effectiveBenchmarkScore - a.effectiveBenchmarkScore;
-  });
+  // An exhausted pool cannot do the work, so pools kept for other roles step in before it.
+  const finalList = ranked.some((c) => !c.hardWalled) ? ranked : [...ranked, ...restrictedFallback];
+  // Repeating the failed model at the same quality or less is the last resort among usable options.
+  const tier = (c) =>
+    (c.hardWalled ? 8 : 0) +
+    (c.model === failed?.model && !c.beatsFailure ? 4 : 0) +
+    (c.effectiveBenchmarkScore >= floor ? 0 : 2) +
+    (c.beatsFailure ? 0 : 1);
+  const tiers = [...new Set(finalList.map(tier))].sort((a, b) => a - b);
 
-  return { avgWeeklyUsed, floor, ranked: finalList };
+  return {
+    avgWeeklyUsed,
+    floor,
+    ranked: tiers.flatMap((t) => orderByValue(finalList.filter((c) => tier(c) === t), (c) => c.totalScore, policy.nearTie)),
+  };
 }
 
 // --- Smart Adaptive Verification Policy -------------------------------------------------------
@@ -1282,7 +1465,14 @@ const LARGE_SCOPE_RE = wordRe(
   "platform|plataforma|major refactor|refactorizaci[oó]n completa|big plan|plan grande|epic|roadmap",
 );
 
+// A plain value change: "change X from 30 to 60", "set X to 5", "cambia X de 30 a 60".
+const VALUE = "[\"'`]?(?:[-+$€]?\\d[\\p{L}\\p{N}.,%]*|true|false|on|off)[\"'`]?";
+const UNIT = "(?: (?:ms|millis\\p{L}*|milisegundos?|s|secs?|seconds?|segundos?|mins?|minut\\p{L}+|hours?|horas?|days?|d[ií]as?|px|rem|em|[kmg]b|percent|por ciento|%))?";
 const SMALL_SCOPE_RE = wordRe(
+  `(?:change|set|update|bump|increase|decrease|raise|lower|reduce) (?:\\S+ ){1,8}?from ${VALUE}${UNIT} to ${VALUE}`,
+  `(?:change|set(?! up)) (?:\\S+ ){1,6}?to ${VALUE}`,
+  `(?:cambia|sube|baja|aumenta|reduce|actualiza|reduci|subi)r? (?:\\S+ ){1,8}?de ${VALUE}${UNIT} a ${VALUE}`,
+  `(?:cambia|pon|pone|establece|fija|ajusta)r? (?:\\S+ ){1,6}?a ${VALUE}`,
   "small|peque[nñ][oa]s?|tiny|quick|r[aá]pid[oa]s?|single[- ]?file|un archivo|one[- ]?liner|minor|menor(?:es)?",
   "tweaks?|ajustes?|typos?|renam(?:e|ing)|renombra\\p{L}*|hotfix|patch|solo cambia\\p{L}*|just update|only change",
   "add (?:a )?button|cambia(?:r)? (?:el )?color|update (?:the )?text",
@@ -1321,7 +1511,7 @@ export function classifyTaskRisk(task) {
 
 export function classifyTaskScope(
   task,
-  { filesChanged = null, mode = "full", detectedTaskType = null } = {},
+  { filesChanged = null, mode = "full", detectedTaskType = null, longPromptScope = "large" } = {},
 ) {
   if (typeof filesChanged === "number" && Number.isFinite(filesChanged)) {
     if (filesChanged <= 3) return "small";
@@ -1329,10 +1519,36 @@ export function classifyTaskScope(
   }
   const text = normalizeTaskText(task);
   const listItems = text.match(/^\s*(?:[-*•]|\d+[.)])\s+/gm)?.length ?? 0;
-  if (LARGE_SCOPE_RE.test(text) || text.length >= 600 || listItems >= 4) return "large";
+  if (LARGE_SCOPE_RE.test(text)) return "large";
+  if (text.length >= 600 || listItems >= 4) return longPromptScope;
   if (SMALL_SCOPE_RE.test(text)) return "small";
   if (mode === "quick" || detectedTaskType === "fast_iteration") return "small";
   return "medium";
+}
+
+/** How hard a task looks from its size and risk, for callers that did not say. */
+export function inferComplexity({ scope, risk }) {
+  const risky = risk === "high" || risk === "critical";
+  if (scope === "large" || (risky && scope !== "small")) return "hard";
+  return scope === "small" && !risky ? "easy" : "normal";
+}
+
+/** Complexity of one role's part of the task. Plans and audits are not easier because the change is. */
+function complexityForRole(role, taskComplexity) {
+  if (role === "quick") return "easy";
+  if (role === "planner" || role === "auditor") return taskComplexity === "hard" ? "hard" : "normal";
+  return taskComplexity;
+}
+
+function nextComplexity(level) {
+  return COMPLEXITY_LEVELS[Math.min(COMPLEXITY_LEVELS.indexOf(level) + 1, COMPLEXITY_LEVELS.length - 1)];
+}
+
+/** `{ model, effort }` of a try that gave bad work, or null when it is not usable. */
+function parseFailedAttempt(raw) {
+  const model = typeof raw?.model === "string" ? raw.model.trim() : "";
+  if (!model) return null;
+  return { model, effort: STANDARD_EFFORTS.includes(raw.effort) ? raw.effort : null };
 }
 
 export function detectInteractiveSignals(task) {
@@ -1407,12 +1623,12 @@ function assessImplementerConfidence({ implementer, telemetry, useCase, floor, p
 }
 
 /** Zero-quota outcomes for smart modes; returns null when an audit is warranted. */
-function matchSmartSkipGate({ policy, mode, role, detectedTaskType, risk, scope, interactive, checksPass, highConfidence }) {
+function matchSmartSkipGate({ policy, mode, role, complexity, detectedTaskType, risk, scope, interactive, checksPass, highConfidence }) {
   const routine = risk === "low" || risk === "medium";
-  const quick = mode === "quick" || role === "quick" || detectedTaskType === "fast_iteration";
+  const quick = complexity === "easy" || mode === "quick" || role === "quick" || detectedTaskType === "fast_iteration";
 
   if (policy.skipInQuickMode && quick && risk !== "critical") {
-    return { decision: "skip", reason: "Quick/fast-iteration task without critical risk." };
+    return { decision: "skip", reason: "Quick or easy task without critical risk." };
   }
   if (policy.skipInInteractive && interactive && risk !== "critical" && scope !== "large") {
     return { decision: "self_check", reason: "Interactive session: live user feedback replaces a separate audit." };
@@ -1462,6 +1678,7 @@ export function evaluateVerificationPolicy({
   hasAutomatedChecks = false,
   filesChanged = null,
   verificationMode = null,
+  complexity = null,
 } = {}) {
   const policy = resolveVerificationPolicy(benchmarks, config, verificationMode);
   const riskLevel = RISK_LEVELS.includes(risk) ? risk : classifyTaskRisk(task);
@@ -1481,7 +1698,6 @@ export function evaluateVerificationPolicy({
   });
 
   const pools = liveState?.pools ?? {};
-  const isHardWalled = (p) => !p || !p.available || p.fiveHourUsed >= 95 || p.weeklyUsed >= 98;
   const isStressed = (p) =>
     isHardWalled(p) ||
     (p.hasUsageLimits !== false &&
@@ -1501,6 +1717,7 @@ export function evaluateVerificationPolicy({
       excludeLabs: implementer?.lab ? [implementer.lab] : [],
       budgetProfile,
       inFlightByPool,
+      complexity: complexityForRole("auditor", complexity ?? inferComplexity({ scope: scopeLevel, risk: riskLevel })),
       ...auditTierLimits(policy, tier),
     });
     return (
@@ -1531,6 +1748,7 @@ export function evaluateVerificationPolicy({
       policy,
       mode,
       role,
+      complexity,
       detectedTaskType,
       risk: riskLevel,
       scope: scopeLevel,
@@ -1653,6 +1871,8 @@ export function buildRoutingPlan({
   verificationMode = null,
   role = "implementer",
   excludeLab = null,
+  complexity = null,
+  failedAttempt = null,
 } = {}) {
   const config = configOverride ?? readUserConfig({ t3Home, configPath });
   const benchmarks =
@@ -1677,9 +1897,28 @@ export function buildRoutingPlan({
 
   const implUseCase = mode === "quick" ? "fast_iteration" : detectedTaskType;
 
+  const riskLevel = RISK_LEVELS.includes(risk) ? risk : classifyTaskRisk(task);
+  const scopeLevel = SCOPE_LEVELS.includes(scope)
+    ? scope
+    : classifyTaskScope(task, { filesChanged, mode, detectedTaskType });
+  // Agents write long briefs for simple work, so length alone does not make a task hard.
+  const sizeForComplexity = SCOPE_LEVELS.includes(scope)
+    ? scope
+    : classifyTaskScope(task, { filesChanged, mode, detectedTaskType, longPromptScope: "medium" });
+  const given = COMPLEXITY_LEVELS.includes(complexity) ? complexity : null;
+  const taskComplexity = given ?? (mode === "quick" ? "easy" : inferComplexity({ scope: sizeForComplexity, risk: riskLevel }));
+  const failed = parseFailedAttempt(failedAttempt);
+  // What the caller said applies to the role it asked about. The other roles only see the task.
+  const forRole = (name) => {
+    const inferred = complexityForRole(name, taskComplexity);
+    if (name !== role) return { role: name, complexity: inferred };
+    return { role: name, complexity: given ?? (failed ? nextComplexity(inferred) : inferred), failedAttempt: failed };
+  };
+  const routed = forRole(role);
+
   const plannerRank = rankModelsForUseCase({
     useCase: plannerUseCase,
-    role: "planner",
+    ...forRole("planner"),
     liveState,
     benchmarks,
     telemetry,
@@ -1690,7 +1929,7 @@ export function buildRoutingPlan({
 
   const implRank = rankModelsForUseCase({
     useCase: implUseCase,
-    role: "implementer",
+    ...forRole("implementer"),
     liveState,
     benchmarks,
     telemetry,
@@ -1708,7 +1947,7 @@ export function buildRoutingPlan({
   const rankAuditors = (tier) =>
     rankModelsForUseCase({
       useCase: auditorUseCase,
-      role: "auditor",
+      ...forRole("auditor"),
       liveState,
       benchmarks,
       telemetry,
@@ -1723,7 +1962,7 @@ export function buildRoutingPlan({
 
   const quickRank = rankModelsForUseCase({
     useCase: "fast_iteration",
-    role: "quick",
+    ...forRole("quick"),
     liveState,
     benchmarks,
     telemetry,
@@ -1758,12 +1997,12 @@ export function buildRoutingPlan({
     config,
     budgetProfile: resolvedProfile,
     inFlightByPool,
-    scope,
-    risk,
+    scope: scopeLevel,
+    risk: riskLevel,
     interactive,
     hasAutomatedChecks,
-    filesChanged,
     verificationMode,
+    complexity: routed.complexity,
   });
 
   const newModelsDetected = Array.from(
@@ -1781,6 +2020,9 @@ export function buildRoutingPlan({
     plannerUseCase,
     implUseCase,
     auditorUseCase,
+    complexity: routed.complexity,
+    complexitySource: given ? "given" : "inferred",
+    failedAttempt: failed,
     avgWeeklyUsed: implRank.avgWeeklyUsed,
     pools: liveState.pools,
     newModelsDetected,

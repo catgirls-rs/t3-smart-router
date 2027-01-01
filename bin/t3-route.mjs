@@ -5,6 +5,7 @@ import {
   auditTierLimits,
   BUDGET_PROFILES,
   buildRoutingPlan,
+  COMPLEXITY_LEVELS,
   computeQuotaAdjustment,
   rankModelsForUseCase,
   readBenchmarks,
@@ -15,6 +16,7 @@ import {
   resolvePoolRule,
   resolveVerificationPolicy,
   RISK_LEVELS,
+  routeWarnings,
   scanModelRadar,
   SCOPE_LEVELS,
   toDelegateTarget,
@@ -22,7 +24,7 @@ import {
   weeklyPace,
 } from "../src/router-engine.mjs";
 
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 const args = process.argv.slice(2);
 const cmd = args[0] ?? "--help";
 
@@ -52,6 +54,16 @@ function getFilesFlag() {
   return Number(raw);
 }
 
+function getFailedFlag() {
+  if (!args.includes("--failed")) return null;
+  const match = /^([^@\s]+)@([a-z]+)$/.exec(getFlag("--failed") ?? "");
+  if (!match) {
+    console.error(`Invalid --failed value: ${getFlag("--failed") ?? "(missing)"}. Expected model@effort.`);
+    process.exit(1);
+  }
+  return { model: match[1], effort: match[2] };
+}
+
 const asJson = args.includes("--json");
 const t3Home = getFlag("--t3-home", undefined);
 
@@ -60,13 +72,19 @@ function showHelp() {
 
 Usage:
   t3-route status [--t3-home <path>] [--json]
-  t3-route recommend "<task>" [--role planner|implementer|auditor|quick] [--type auto|...] [--profile ${BUDGET_PROFILES.join("|")}] [--exclude-lab <lab>] [verification flags] [--t3-home <path>] [--json]
+  t3-route recommend "<task>" [--role planner|implementer|auditor|quick] [--type auto|...] [--profile ${BUDGET_PROFILES.join("|")}] [--exclude-lab <lab>] [--complexity ${COMPLEXITY_LEVELS.join("|")}] [--failed <model@effort>] [verification flags] [--t3-home <path>] [--json]
   t3-route radar [--t3-home <path>] [--json]
   t3-route doctor [--t3-home <path>] [--json]
   t3-route init [--workflows] [--rules] [--no-mcp] [--profile <profile>] [--locale en|es] [--dry-run] [--t3-home <path>] [--json]
   t3-route uninstall [--workflows] [--rules] [--t3-home <path>] [--json]
   t3-route --version
   t3-route --help
+
+Difficulty flags (recommend):
+  --complexity <auto|${COMPLEXITY_LEVELS.join("|")}>
+      How hard the task is (default: inferred from scope and risk)
+  --failed <model@effort>
+      This pair gave bad work on the task: ask for something stronger
 
 Verification flags (recommend):
   --scope <auto|${SCOPE_LEVELS.join("|")}>
@@ -225,6 +243,8 @@ if (cmd === "recommend") {
     hasAutomatedChecks: args.includes("--checks-pass"),
     filesChanged: getFilesFlag(),
     verificationMode: getChoiceFlag("--verify", VERIFICATION_MODES),
+    complexity: getChoiceFlag("--complexity", COMPLEXITY_LEVELS),
+    failedAttempt: getFailedFlag(),
   });
   const { verification } = plan;
   const requestedAuditTier = getChoiceFlag("--audit-tier", AUDIT_TIERS);
@@ -262,20 +282,26 @@ if (cmd === "recommend") {
       diversityBonusLabs: role === "auditor" ? otherLabs : [],
       preferFast: role === "quick",
       budgetProfile: plan.budgetProfile,
+      complexity: plan.complexity,
+      failedAttempt: plan.failedAttempt,
       ...(auditTier ? auditTierLimits(resolveVerificationPolicy(benchmarks, config), auditTier) : {}),
     }).ranked.slice(0, 6);
   }
 
   const top3 = list.slice(0, 3);
+  const warnings = top3[0] ? routeWarnings(top3[0]) : {};
   if (asJson) {
     console.log(
       JSON.stringify(
         {
           detectedTaskType: plan.detectedTaskType,
           role,
+          complexity: plan.complexity,
+          complexitySource: plan.complexitySource,
           budgetProfile: plan.budgetProfile,
           excludeLab,
           auditTier,
+          ...warnings,
           recommended: top3[0] ? { ...top3[0], delegateTarget: toDelegateTarget(top3[0]) } : null,
           alternatives: top3.slice(1).map((c) => ({ ...c, delegateTarget: toDelegateTarget(c) })),
           verification,
@@ -286,7 +312,7 @@ if (cmd === "recommend") {
     );
   } else {
     console.log(
-      `Route | type=${plan.detectedTaskType} | role=${role} | profile=${plan.budgetProfile}${excludeLab ? ` | exclude=${excludeLab}` : ""}${auditTier ? ` | audit-tier=${auditTier}` : ""}`,
+      `Route | type=${plan.detectedTaskType} | role=${role} | complexity=${plan.complexity} (${plan.complexitySource}) | profile=${plan.budgetProfile}${excludeLab ? ` | exclude=${excludeLab}` : ""}${auditTier ? ` | audit-tier=${auditTier}` : ""}`,
     );
     top3.forEach((c, i) => {
       console.log(
@@ -294,6 +320,10 @@ if (cmd === "recommend") {
       );
       console.log(`     ${c.reason}`);
     });
+    if (warnings.reserve?.active) {
+      console.log(`Reserve | ${warnings.reserve.message} Reset: ${warnings.reserve.until ?? "unknown"}`);
+    }
+    if (warnings.noUpgrade) console.log("Retry | Nothing available beats the attempt that failed.");
     console.log(
       `Verification | decision=${verification.decision} | risk=${verification.riskLevel} | scope=${verification.scope} | confidence=${verification.implementerConfidence} | mode=${verification.policyMode}`,
     );
