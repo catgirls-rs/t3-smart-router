@@ -208,8 +208,8 @@ test("MCP server spreads consecutive parallel route_recommend calls and releases
       status: "ready",
       models: [
         {
-          slug: "claude-opus-5-5",
-          name: "Claude Opus 5.5",
+          slug: "claude-opus-5-6",
+          name: "Claude Opus 5.6",
           capabilities: {
             optionDescriptors: [
               { id: "thought_level", type: "select", options: [{ id: "low" }, { id: "medium" }, { id: "high" }] },

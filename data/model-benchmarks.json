@@ -1,7 +1,27 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2027-01-01T18:10:00Z",
+  "updatedAt": "2027-01-01T20:30:00Z",
   "sources": [
+    "FrontierCode-AA 2.0 (%)",
+    "Terminal-Bench 4.1, AA run (%)",
+    "WebDev Arena (Elo)",
+    "AA-3D v2 (Elo)",
+    "AutomationBench-AA v1.5 (%)",
+    "HLE-Diamond (%)",
+    "CritPt v2 (%)",
+    "Terminal-Bench-Science 0.1 (%)",
+    "FrontierPhysics (%)",
+    "Arena creative writing (Elo)",
+    "Arena non-English text (Elo)",
+    "GDPval-AA v2.1 (Elo)",
+    "AA-Briefcase v1.1 (Elo)",
+    "GDP.pdf v1.1 (%)",
+    "AA-Omniscience v1.1 accuracy (%)",
+    "AA-Omniscience v1.1 non-hallucination (%)",
+    "MKA (%)",
+    "HealthBench Professional (%)",
+    "Harvey LAB-AA (%)",
+    "ATLAS-Finance-AA (%)",
     "Artificial Analysis Intelligence Index v5.1 / v5.1.1 (per-effort score, output tokens, cost per task)",
     "FrontierCode 2.0",
     "Terminal-Bench 4.1 (tbench.ai)",
@@ -14,26 +34,34 @@
     "T3 Code usage-model-rates.json (API reference pricing)"
   ],
   "roleFloors": {
+    "general": 76,
     "backend_coding": 78,
     "frontend_ui": 78,
     "architecture_reasoning": 80,
     "workflows_orchestration": 74,
     "debugging_audit": 80,
-    "fast_iteration": 70
+    "fast_iteration": 70,
+    "graphics_3d": 76,
+    "writing": 76,
+    "multilingual": 74,
+    "office_documents": 76,
+    "research_facts": 78,
+    "science_math": 80,
+    "vision": 76,
+    "health": 80,
+    "legal": 80,
+    "finance": 80
   },
   "adoptionPolicy": {
     "promoteMinGain": 2.5,
-    "parityMinDelta": -1.0,
+    "parityMinDelta": -1,
     "parityCostReductionPct": 30,
-    "canaryBonus": 2.0,
+    "canaryBonus": 2,
     "canaryMinRuns": 5,
     "staleAfterDays": 7
   },
   "defaultPoolRules": {
-    "*:3p": {
-      "capacityWeight": 0.45,
-      "maxParallel": 1
-    }
+    "*:3p": { "capacityWeight": 0.45, "maxParallel": 1 }
   },
   "defaultVerificationPolicy": {
     "mode": "smart_confirm",
@@ -55,7 +83,9 @@
     "usdPerBurnUnit": 0.8,
     "costTokenExponent": 1.16,
     "defaultAaDeltas": { "low": -15, "medium": -7.5, "high": -4, "xhigh": -2.5, "max": 0 },
-    "defaultTokenShares": { "low": 0.14, "medium": 0.18, "high": 0.35, "xhigh": 0.53, "max": 1 }
+    "defaultTokenShares": { "low": 0.14, "medium": 0.18, "high": 0.35, "xhigh": 0.53, "max": 1 },
+    "roleScoreAtZero": 34.4,
+    "minCalibrationPairs": 8
   },
   "budgetProfiles": {
     "pro_balanced": {
@@ -75,7 +105,7 @@
       "sessionEmergencyThreshold": 60
     },
     "max_plan": {
-      "efficiencyWeight": 2.0,
+      "efficiencyWeight": 2,
       "maxEffortHeavy": "xhigh",
       "maxEffortMid": "xhigh",
       "maxEffortWorkhorse": "xhigh",
@@ -104,10 +134,10 @@
       "label": "Claude Opus 5.6",
       "lab": "anthropic",
       "tier": "frontier",
-      "baseCostIndex": 2.0,
+      "baseCostIndex": 2,
       "status": "active",
       "releasedAt": "2026-12-21",
-      "apiRefPer1M": { "input": 4.0, "output": 20.0 },
+      "apiRefPer1M": { "input": 4, "output": 20 },
       "efforts": {
         "low": { "aaIndex": 59, "outputTokensK": 30.9, "costUsd": 1.42 },
         "medium": { "aaIndex": 59, "outputTokensK": 34.4 },
@@ -118,10 +148,10 @@
       "raw": {
         "aaIndexV51": 65,
         "frontierCode2": 57.6,
-        "frontierCode2Medium": 56.0,
+        "frontierCode2Medium": 56,
         "terminalBench41": "70.3-73.0",
         "terminalBenchScience": 79.3,
-        "automationBench15": 63.0,
+        "automationBench15": 63,
         "webDevArenaElo": 1914,
         "lmArenaTextElo": null,
         "hleDiamond": null,
@@ -132,23 +162,37 @@
         "sweBenchMultimodal": null,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 96,
-        "frontend_ui": 94,
-        "architecture_reasoning": 95,
-        "workflows_orchestration": 85,
-        "debugging_audit": 95,
-        "fast_iteration": 78
+      "evidence": {
+        "frontierCodeAA": { "max": 50.9 },
+        "terminalBench41": { "max": 73.7 },
+        "automationBenchAA": { "max": 91.8 },
+        "briefcaseAA": { "max": 1756 },
+        "gdpPdf": { "max": 42 },
+        "omniscienceAccuracy": { "max": 76.2 },
+        "omniscienceNonHallucination": { "max": 69.05 },
+        "hleDiamond": { "max": 75.9 },
+        "critPt": { "max": 70.5 },
+        "terminalBenchScience": { "max": 80 },
+        "frontierPhysics": { "max": 34.4 },
+        "aa3d": { "max": 1246 },
+        "healthBenchPro": { "max": 73.9 },
+        "harveyLabAA": { "max": 6.7 },
+        "atlasFinanceAA": { "max": 30.7 },
+        "mka": { "max": 57 },
+        "gdpvalAA": { "low": 1658, "medium": 1659, "high": 1685, "xhigh": 1720, "max": 1769 },
+        "webDevArena": { "high": 1862, "max": 1914 },
+        "arenaCreative": { "medium": 1505 },
+        "arenaNonEnglish": { "medium": 1487 }
       }
     },
     "claude-fable-5-2": {
       "label": "Claude Fable 5.2",
       "lab": "anthropic",
       "tier": "frontier",
-      "baseCostIndex": 4.0,
+      "baseCostIndex": 4,
       "status": "active",
       "releasedAt": "2026-12-01",
-      "apiRefPer1M": { "input": 8.0, "output": 40.0, "fastInput": 16.0, "fastOutput": 80.0 },
+      "apiRefPer1M": { "input": 8, "output": 40, "fastInput": 16, "fastOutput": 80 },
       "efforts": {
         "low": { "aaIndex": 51, "outputTokensK": 45.8 },
         "medium": { "aaIndex": 54, "outputTokensK": 54.7 },
@@ -173,23 +217,37 @@
         "sweBenchMultimodal": null,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 88,
-        "frontend_ui": 90,
-        "architecture_reasoning": 97,
-        "workflows_orchestration": 80,
-        "debugging_audit": 91,
-        "fast_iteration": 65
+      "evidence": {
+        "frontierCodeAA": { "max": 48.8 },
+        "terminalBench41": { "max": 62.1 },
+        "automationBenchAA": { "max": 81.3 },
+        "briefcaseAA": { "max": 1777 },
+        "gdpPdf": { "max": 43.6 },
+        "omniscienceAccuracy": { "max": 79.13 },
+        "omniscienceNonHallucination": { "max": 40.73 },
+        "hleDiamond": { "max": 80.2 },
+        "critPt": { "max": 76.5 },
+        "terminalBenchScience": { "max": 74.8 },
+        "frontierPhysics": { "max": 32.9 },
+        "aa3d": { "max": 1208 },
+        "healthBenchPro": { "max": 67.7 },
+        "harveyLabAA": { "max": 7.2 },
+        "atlasFinanceAA": { "max": 24.7 },
+        "mka": { "max": 57 },
+        "gdpvalAA": { "low": 1550, "medium": 1595, "high": 1719, "xhigh": 1762, "max": 1833 },
+        "webDevArena": { "xhigh": 1816 },
+        "arenaCreative": { "max": 1524 },
+        "arenaNonEnglish": { "max": 1495 }
       }
     },
     "gpt-6.3-astra": {
       "label": "GPT-6.3-Astra",
       "lab": "openai",
       "tier": "frontier",
-      "baseCostIndex": 4.0,
+      "baseCostIndex": 4,
       "status": "active",
       "releasedAt": "2026-12-01",
-      "apiRefPer1M": { "input": 8.0, "output": 40.0 },
+      "apiRefPer1M": { "input": 8, "output": 40 },
       "efforts": {
         "low": { "aaIndex": 39, "outputTokensK": 3.92 },
         "medium": { "aaIndex": 54, "outputTokensK": 9.84 },
@@ -203,34 +261,47 @@
         "frontierCode2Medium": null,
         "terminalBench41": "67.3-68.2",
         "terminalBenchScience": "78.9-82.9",
-        "automationBench15": 45.0,
+        "automationBench15": 45,
         "webDevArenaElo": 1933,
         "lmArenaTextElo": 1552,
         "hleDiamond": null,
-        "healthBench": 72.0,
+        "healthBench": 72,
         "sweSweepAgy": null,
         "sweSweepMini": null,
         "frontierSwe2": null,
         "sweBenchMultimodal": 43.13,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 88,
-        "frontend_ui": 97,
-        "architecture_reasoning": 92,
-        "workflows_orchestration": 72,
-        "debugging_audit": 94,
-        "fast_iteration": 76
+      "evidence": {
+        "frontierCodeAA": { "max": 48.4 },
+        "terminalBench41": { "max": 66.2 },
+        "automationBenchAA": { "max": 82.4 },
+        "briefcaseAA": { "max": 1747 },
+        "gdpPdf": { "max": 47.6 },
+        "omniscienceAccuracy": { "max": 65.37 },
+        "omniscienceNonHallucination": { "max": 36 },
+        "hleDiamond": { "max": 73.9 },
+        "critPt": { "max": 72 },
+        "terminalBenchScience": { "max": 82.9 },
+        "frontierPhysics": { "max": 35.2 },
+        "aa3d": { "max": 1360 },
+        "healthBenchPro": { "max": 62.6 },
+        "harveyLabAA": { "max": 17.5 },
+        "atlasFinanceAA": { "max": 29.3 },
+        "mka": { "max": 56 },
+        "webDevArena": { "max": 1933 },
+        "arenaCreative": { "max": 1547 },
+        "arenaNonEnglish": { "max": 1538 }
       }
     },
     "claude-sonnet-5-6": {
       "label": "Claude Sonnet 5.6",
       "lab": "anthropic",
       "tier": "workhorse",
-      "baseCostIndex": 1.0,
+      "baseCostIndex": 1,
       "status": "active",
       "releasedAt": "2026-12-21",
-      "apiRefPer1M": { "input": 2.0, "output": 10.0 },
+      "apiRefPer1M": { "input": 2, "output": 10 },
       "efforts": {
         "low": { "aaIndex": 46, "outputTokensK": 24.6 },
         "medium": { "aaIndex": 49, "outputTokensK": 32.1 },
@@ -255,13 +326,26 @@
         "sweBenchMultimodal": null,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 90,
-        "frontend_ui": 86,
-        "architecture_reasoning": 85,
-        "workflows_orchestration": 80,
-        "debugging_audit": 89,
-        "fast_iteration": 91
+      "evidence": {
+        "frontierCodeAA": { "max": 48.9 },
+        "terminalBench41": { "max": 62.6 },
+        "automationBenchAA": { "max": 83.4 },
+        "briefcaseAA": { "max": 1732 },
+        "gdpPdf": { "max": 39.2 },
+        "omniscienceAccuracy": { "max": 71.6 },
+        "omniscienceNonHallucination": { "max": 65.38 },
+        "hleDiamond": { "max": 65.7 },
+        "critPt": { "max": 66 },
+        "terminalBenchScience": { "max": 71 },
+        "frontierPhysics": { "max": 27 },
+        "aa3d": { "max": 1259 },
+        "healthBenchPro": { "max": 73.6 },
+        "harveyLabAA": { "max": 6.4 },
+        "atlasFinanceAA": { "max": 28.7 },
+        "mka": { "max": 54 },
+        "gdpvalAA": { "low": 1569, "medium": 1612, "high": 1712, "xhigh": 1754, "max": 1804 },
+        "arenaCreative": { "medium": 1499 },
+        "arenaNonEnglish": { "medium": 1482 }
       }
     },
     "gemini-4-neon": {
@@ -271,7 +355,7 @@
       "baseCostIndex": 1.5,
       "status": "active",
       "releasedAt": "2026-11-01",
-      "apiRefPer1M": { "input": 3.0, "output": 15.0 },
+      "apiRefPer1M": { "input": 3, "output": 15 },
       "efforts": {
         "low": { "aaIndex": 39, "outputTokensK": 25.6 },
         "medium": { "aaIndex": 51, "outputTokensK": 57 },
@@ -284,24 +368,37 @@
         "frontierCode2Medium": null,
         "terminalBench41": "61.2-65.2",
         "terminalBenchScience": null,
-        "automationBench15": 71.0,
+        "automationBench15": 71,
         "webDevArenaElo": null,
         "lmArenaTextElo": null,
         "hleDiamond": null,
         "healthBench": 75.1,
-        "sweSweepAgy": 39.0,
+        "sweSweepAgy": 39,
         "sweSweepMini": 12.8,
         "frontierSwe2": null,
         "sweBenchMultimodal": null,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 84,
-        "frontend_ui": 84,
-        "architecture_reasoning": 88,
-        "workflows_orchestration": 96,
-        "debugging_audit": 85,
-        "fast_iteration": 80
+      "evidence": {
+        "frontierCodeAA": { "xhigh": 44.4 },
+        "terminalBench41": { "xhigh": 65.2 },
+        "automationBenchAA": { "xhigh": 89.3 },
+        "briefcaseAA": { "xhigh": 1691 },
+        "gdpPdf": { "xhigh": 41 },
+        "omniscienceAccuracy": { "xhigh": 60.47 },
+        "omniscienceNonHallucination": { "xhigh": 85.58 },
+        "hleDiamond": { "xhigh": 71.3 },
+        "critPt": { "xhigh": 60.5 },
+        "terminalBenchScience": { "xhigh": 71.9 },
+        "frontierPhysics": { "xhigh": 24.6 },
+        "aa3d": { "xhigh": 1219 },
+        "healthBenchPro": { "xhigh": 64.1 },
+        "harveyLabAA": { "xhigh": 5.8 },
+        "atlasFinanceAA": { "xhigh": 23.3 },
+        "mka": { "xhigh": 56 },
+        "webDevArena": { "xhigh": 1760 },
+        "arenaCreative": { "xhigh": 1518 },
+        "arenaNonEnglish": { "xhigh": 1509 }
       }
     },
     "gemini-pro-orchestrator-neon": {
@@ -311,8 +408,7 @@
       "baseCostIndex": 1.1,
       "status": "active",
       "releasedAt": "2026-11-01",
-      "apiRefPer1M": { "input": 3.0, "output": 15.0 },
-      "costProxy": { "model": "gemini-4-neon", "effort": "medium" },
+      "apiRefPer1M": { "input": 3, "output": 15 },
       "raw": {
         "aaIndexV51": null,
         "frontierCode2": null,
@@ -330,25 +426,22 @@
         "sweBenchMultimodal": null,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 83,
-        "frontend_ui": 83,
-        "architecture_reasoning": 86,
-        "workflows_orchestration": 94,
-        "debugging_audit": 83,
-        "fast_iteration": 85
-      }
+      "proxy": { "model": "gemini-4-neon", "effort": "medium" }
     },
     "claude-opus-5-5": {
       "label": "Claude Opus 5.5",
       "lab": "anthropic",
       "tier": "frontier",
-      "baseCostIndex": 2.0,
+      "baseCostIndex": 2,
       "status": "active",
       "releasedAt": "2026-10-01",
-      "apiRefPer1M": { "input": 4.0, "output": 20.0 },
+      "apiRefPer1M": { "input": 4, "output": 20 },
       "efforts": {
-        "max": { "aaIndex": 55, "costUsd": 12.22 }
+        "low": { "aaIndex": 32, "outputTokensK": 23.6 },
+        "medium": { "aaIndex": 45, "outputTokensK": 53.3 },
+        "high": { "aaIndex": 48, "outputTokensK": 72.9 },
+        "xhigh": { "aaIndex": 54, "outputTokensK": 125 },
+        "max": { "aaIndex": 55, "outputTokensK": 202, "costUsd": 12.22 }
       },
       "raw": {
         "aaIndexV51": 55,
@@ -367,23 +460,37 @@
         "sweBenchMultimodal": null,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 86,
-        "frontend_ui": 88,
-        "architecture_reasoning": 84,
-        "workflows_orchestration": 80,
-        "debugging_audit": 86,
-        "fast_iteration": 75
+      "evidence": {
+        "frontierCodeAA": { "max": 46.9 },
+        "terminalBench41": { "max": 59.1 },
+        "automationBenchAA": { "max": 64.7 },
+        "briefcaseAA": { "max": 1786 },
+        "gdpPdf": { "max": 39.4 },
+        "omniscienceAccuracy": { "max": 65.5 },
+        "omniscienceNonHallucination": { "max": 49.66 },
+        "hleDiamond": { "max": 67.9 },
+        "critPt": { "max": 68 },
+        "terminalBenchScience": { "max": 59 },
+        "frontierPhysics": { "max": 23.9 },
+        "aa3d": { "max": 1115 },
+        "healthBenchPro": { "max": 59.9 },
+        "harveyLabAA": { "max": 4.2 },
+        "atlasFinanceAA": { "max": 24 },
+        "mka": { "max": 53 },
+        "gdpvalAA": { "low": 1243, "medium": 1597, "high": 1709, "xhigh": 1848, "max": 1880 },
+        "webDevArena": { "max": 1821 },
+        "arenaCreative": { "high": 1513 },
+        "arenaNonEnglish": { "high": 1493 }
       }
     },
     "gemini-4-carbon": {
       "label": "Gemini 4 Carbon",
       "lab": "google",
       "tier": "frontier",
-      "baseCostIndex": 2.0,
+      "baseCostIndex": 2,
       "status": "active",
       "releasedAt": "2026-10-01",
-      "apiRefPer1M": { "input": 4.0, "output": 20.0 },
+      "apiRefPer1M": { "input": 4, "output": 20 },
       "efforts": {
         "low": { "aaIndex": 50, "outputTokensK": 92.3 },
         "medium": { "aaIndex": 53, "outputTokensK": 115 },
@@ -406,13 +513,25 @@
         "sweBenchMultimodal": null,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 82,
-        "frontend_ui": 80,
-        "architecture_reasoning": 85,
-        "workflows_orchestration": 88,
-        "debugging_audit": 83,
-        "fast_iteration": 76
+      "evidence": {
+        "frontierCodeAA": { "high": 40.6 },
+        "terminalBench41": { "high": 66.7 },
+        "automationBenchAA": { "high": 77.5 },
+        "briefcaseAA": { "high": 1603 },
+        "gdpPdf": { "high": 41.2 },
+        "omniscienceAccuracy": { "high": 58.27 },
+        "omniscienceNonHallucination": { "high": 88.58 },
+        "hleDiamond": { "high": 69.1 },
+        "critPt": { "high": 69 },
+        "terminalBenchScience": { "high": 65.7 },
+        "frontierPhysics": { "high": 12.7 },
+        "aa3d": { "high": 1174 },
+        "harveyLabAA": { "high": 3.9 },
+        "mka": { "high": 54 },
+        "gdpvalAA": { "high": 1734 },
+        "webDevArena": { "high": 1758 },
+        "arenaCreative": { "high": 1547 },
+        "arenaNonEnglish": { "high": 1521 }
       }
     },
     "gemini-pro-orchestrator": {
@@ -422,8 +541,7 @@
       "baseCostIndex": 1.4,
       "status": "active",
       "releasedAt": "2026-10-01",
-      "apiRefPer1M": { "input": 4.0, "output": 20.0 },
-      "costProxy": { "model": "gemini-4-carbon", "effort": "medium" },
+      "apiRefPer1M": { "input": 4, "output": 20 },
       "raw": {
         "aaIndexV51": null,
         "frontierCode2": null,
@@ -441,23 +559,16 @@
         "sweBenchMultimodal": null,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 81,
-        "frontend_ui": 79,
-        "architecture_reasoning": 84,
-        "workflows_orchestration": 87,
-        "debugging_audit": 81,
-        "fast_iteration": 78
-      }
+      "proxy": { "model": "gemini-4-carbon", "effort": "medium" }
     },
     "claude-sonnet-5-5": {
       "label": "Claude Sonnet 5.5",
       "lab": "anthropic",
       "tier": "workhorse",
-      "baseCostIndex": 1.0,
+      "baseCostIndex": 1,
       "status": "active",
       "releasedAt": "2026-10-01",
-      "apiRefPer1M": { "input": 2.0, "output": 10.0 },
+      "apiRefPer1M": { "input": 2, "output": 10 },
       "raw": {
         "aaIndexV51": null,
         "frontierCode2": null,
@@ -475,23 +586,42 @@
         "sweBenchMultimodal": null,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 81,
-        "frontend_ui": 82,
-        "architecture_reasoning": 79,
-        "workflows_orchestration": 76,
-        "debugging_audit": 82,
-        "fast_iteration": 86
+      "efforts": {
+        "low": { "aaIndex": 23, "outputTokensK": 27.1 },
+        "medium": { "aaIndex": 28, "outputTokensK": 38.9 },
+        "high": { "aaIndex": 38, "outputTokensK": 73.1 },
+        "xhigh": { "aaIndex": 46, "outputTokensK": 152 },
+        "max": { "aaIndex": 52, "outputTokensK": 349, "costUsd": 12.24 }
+      },
+      "evidence": {
+        "frontierCodeAA": { "max": 41.9 },
+        "terminalBench41": { "max": 66.2 },
+        "automationBenchAA": { "max": 69.3 },
+        "briefcaseAA": { "max": 1804 },
+        "gdpPdf": { "max": 44 },
+        "omniscienceAccuracy": { "max": 51.47 },
+        "omniscienceNonHallucination": { "max": 56.73 },
+        "hleDiamond": { "max": 53.3 },
+        "critPt": { "max": 59 },
+        "terminalBenchScience": { "max": 54.3 },
+        "frontierPhysics": { "max": 23.4 },
+        "aa3d": { "max": 1110 },
+        "healthBenchPro": { "max": 63 },
+        "harveyLabAA": { "max": 2.8 },
+        "mka": { "max": 52 },
+        "gdpvalAA": { "low": 1187, "medium": 1331, "high": 1554, "xhigh": 1751, "max": 1848 },
+        "webDevArena": { "high": 1710, "xhigh": 1769 },
+        "arenaCreative": { "xhigh": 1462 }
       }
     },
     "gpt-6.2-sol": {
       "label": "GPT-6.2-Sol",
       "lab": "openai",
       "tier": "workhorse",
-      "baseCostIndex": 1.0,
+      "baseCostIndex": 1,
       "status": "active",
       "releasedAt": "2026-11-01",
-      "apiRefPer1M": { "input": 2.0, "output": 10.0 },
+      "apiRefPer1M": { "input": 2, "output": 10 },
       "efforts": {
         "low": { "aaIndex": 36, "outputTokensK": 8.09 },
         "medium": { "aaIndex": 48, "outputTokensK": 16.8 },
@@ -516,13 +646,24 @@
         "sweBenchMultimodal": null,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 80,
-        "frontend_ui": 83,
-        "architecture_reasoning": 80,
-        "workflows_orchestration": 72,
-        "debugging_audit": 82,
-        "fast_iteration": 90
+      "evidence": {
+        "frontierCodeAA": { "max": 44.4 },
+        "terminalBench41": { "max": 60.1 },
+        "automationBenchAA": { "max": 68.9 },
+        "briefcaseAA": { "max": 1607 },
+        "gdpPdf": { "max": 44.8 },
+        "omniscienceAccuracy": { "max": 61.63 },
+        "omniscienceNonHallucination": { "max": 44.57 },
+        "hleDiamond": { "max": 64 },
+        "critPt": { "max": 62.5 },
+        "terminalBenchScience": { "max": 67.6 },
+        "frontierPhysics": { "max": 21.8 },
+        "aa3d": { "max": 1281 },
+        "healthBenchPro": { "max": 65.4 },
+        "harveyLabAA": { "max": 11.1 },
+        "atlasFinanceAA": { "max": 19.7 },
+        "gdpvalAA": { "max": 1552 },
+        "webDevArena": { "max": 1756 }
       }
     },
     "gemini-helium": {
@@ -541,7 +682,7 @@
       },
       "raw": {
         "aaIndexV51": 55,
-        "frontierCode2": 37.0,
+        "frontierCode2": 37,
         "frontierCode2Medium": null,
         "terminalBench41": "60.6",
         "terminalBenchScience": null,
@@ -556,13 +697,22 @@
         "sweBenchMultimodal": null,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 77,
-        "frontend_ui": 82,
-        "architecture_reasoning": 78,
-        "workflows_orchestration": 82,
-        "debugging_audit": 78,
-        "fast_iteration": 93
+      "evidence": {
+        "frontierCodeAA": { "xhigh": 40.2 },
+        "terminalBench41": { "xhigh": 62.1 },
+        "automationBenchAA": { "xhigh": 85.2 },
+        "briefcaseAA": { "xhigh": 1752 },
+        "gdpPdf": { "xhigh": 37.4 },
+        "omniscienceAccuracy": { "xhigh": 55.93 },
+        "omniscienceNonHallucination": { "xhigh": 81.92 },
+        "hleDiamond": { "xhigh": 64.7 },
+        "critPt": { "xhigh": 63 },
+        "terminalBenchScience": { "xhigh": 62.4 },
+        "frontierPhysics": { "xhigh": 20.1 },
+        "mka": { "xhigh": 54 },
+        "webDevArena": { "xhigh": 1754 },
+        "arenaCreative": { "xhigh": 1504 },
+        "arenaNonEnglish": { "xhigh": 1492 }
       }
     },
     "gpt-6.1-terra": {
@@ -572,9 +722,13 @@
       "baseCostIndex": 0.5,
       "status": "active",
       "releasedAt": "2026-10-01",
-      "apiRefPer1M": { "input": 1.0, "output": 5.0 },
+      "apiRefPer1M": { "input": 1, "output": 5 },
       "efforts": {
-        "max": { "aaIndex": 47, "costUsd": 1.08 }
+        "low": { "aaIndex": 25, "outputTokensK": 5.58 },
+        "medium": { "aaIndex": 34, "outputTokensK": 13.7 },
+        "high": { "aaIndex": 38, "outputTokensK": 20.5 },
+        "xhigh": { "aaIndex": 41, "outputTokensK": 30.2 },
+        "max": { "aaIndex": 47, "outputTokensK": 66.3, "costUsd": 1.08 }
       },
       "raw": {
         "aaIndexV51": 47,
@@ -593,13 +747,23 @@
         "sweBenchMultimodal": null,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 73,
-        "frontend_ui": 74,
-        "architecture_reasoning": 72,
-        "workflows_orchestration": 70,
-        "debugging_audit": 74,
-        "fast_iteration": 88
+      "evidence": {
+        "frontierCodeAA": { "max": 42.1 },
+        "terminalBench41": { "max": 56.6 },
+        "automationBenchAA": { "max": 64 },
+        "briefcaseAA": { "max": 1397 },
+        "gdpPdf": { "max": 42.6 },
+        "omniscienceAccuracy": { "max": 47.63 },
+        "omniscienceNonHallucination": { "max": 65.5 },
+        "hleDiamond": { "max": 47.3 },
+        "critPt": { "max": 68 },
+        "terminalBenchScience": { "max": 58.1 },
+        "frontierPhysics": { "max": 15.1 },
+        "mka": { "max": 44 },
+        "gdpvalAA": { "low": 1210, "medium": 1329, "high": 1354, "xhigh": 1418, "max": 1481 },
+        "webDevArena": { "max": 1694 },
+        "arenaCreative": { "max": 1453 },
+        "arenaNonEnglish": { "max": 1459 }
       }
     },
     "claude-haiku-5-5": {
@@ -634,13 +798,25 @@
         "sweBenchMultimodal": null,
         "compactCoding": 66.8
       },
-      "scores": {
-        "backend_coding": 68,
-        "frontend_ui": 66,
-        "architecture_reasoning": 64,
-        "workflows_orchestration": 70,
-        "debugging_audit": 68,
-        "fast_iteration": 94
+      "evidence": {
+        "frontierCodeAA": { "max": 34.9 },
+        "terminalBench41": { "max": 34.3 },
+        "automationBenchAA": { "max": 45.9 },
+        "briefcaseAA": { "max": 1567 },
+        "gdpPdf": { "max": 35.8 },
+        "omniscienceAccuracy": { "max": 34.67 },
+        "omniscienceNonHallucination": { "max": 65.77 },
+        "hleDiamond": { "max": 29.6 },
+        "critPt": { "max": 43.5 },
+        "terminalBenchScience": { "max": 20 },
+        "frontierPhysics": { "max": 5.9 },
+        "aa3d": { "max": 891 },
+        "healthBenchPro": { "max": 58.4 },
+        "harveyLabAA": { "max": 0.6 },
+        "atlasFinanceAA": { "max": 6 },
+        "mka": { "max": 41 },
+        "gdpvalAA": { "low": 1136, "medium": 1288, "high": 1430, "xhigh": 1529, "max": 1632 },
+        "webDevArena": { "high": 1593 }
       }
     },
     "gemini-4-hydrogen": {
@@ -674,13 +850,24 @@
         "sweBenchMultimodal": null,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 64,
-        "frontend_ui": 66,
-        "architecture_reasoning": 64,
-        "workflows_orchestration": 70,
-        "debugging_audit": 65,
-        "fast_iteration": 86
+      "evidence": {
+        "frontierCodeAA": { "xhigh": 39 },
+        "terminalBench41": { "xhigh": 56.1 },
+        "automationBenchAA": { "xhigh": 85.4 },
+        "briefcaseAA": { "xhigh": 1561 },
+        "gdpPdf": { "xhigh": 38 },
+        "omniscienceAccuracy": { "xhigh": 50.47 },
+        "omniscienceNonHallucination": { "xhigh": 91.52 },
+        "hleDiamond": { "xhigh": 58.8 },
+        "critPt": { "xhigh": 66 },
+        "terminalBenchScience": { "xhigh": 55.2 },
+        "frontierPhysics": { "xhigh": 14.8 },
+        "aa3d": { "xhigh": 1119 },
+        "healthBenchPro": { "xhigh": 60.6 },
+        "atlasFinanceAA": { "xhigh": 16.7 },
+        "webDevArena": { "xhigh": 1698 },
+        "arenaCreative": { "xhigh": 1501 },
+        "arenaNonEnglish": { "xhigh": 1486 }
       }
     },
     "gpt-6-luna": {
@@ -692,7 +879,11 @@
       "releasedAt": "2026-09-01",
       "apiRefPer1M": null,
       "efforts": {
-        "max": { "aaIndex": 24, "costUsd": 0.27 }
+        "low": { "aaIndex": 9, "outputTokensK": 3.53 },
+        "medium": { "aaIndex": 16, "outputTokensK": 23.5 },
+        "high": { "aaIndex": 19, "outputTokensK": 40.7 },
+        "xhigh": { "aaIndex": 21, "outputTokensK": 52.7 },
+        "max": { "aaIndex": 24, "outputTokensK": 89.6, "costUsd": 0.27 }
       },
       "raw": {
         "aaIndexV51": 24,
@@ -711,14 +902,172 @@
         "sweBenchMultimodal": null,
         "compactCoding": null
       },
-      "scores": {
-        "backend_coding": 60,
-        "frontend_ui": 60,
-        "architecture_reasoning": 58,
-        "workflows_orchestration": 62,
-        "debugging_audit": 60,
-        "fast_iteration": 82
+      "evidence": {
+        "frontierCodeAA": { "max": 25.2 },
+        "terminalBench41": { "max": 12.6 },
+        "automationBenchAA": { "max": 45.9 },
+        "briefcaseAA": { "max": 1335 },
+        "gdpPdf": { "max": 39.4 },
+        "omniscienceAccuracy": { "max": 39.63 },
+        "omniscienceNonHallucination": { "max": 20.65 },
+        "hleDiamond": { "max": 22.2 },
+        "critPt": { "max": 42.5 },
+        "terminalBenchScience": { "max": 8.6 },
+        "frontierPhysics": { "max": 3.1 },
+        "aa3d": { "max": 1000 },
+        "healthBenchPro": { "max": 61.9 },
+        "harveyLabAA": { "max": 3.3 },
+        "atlasFinanceAA": { "max": 4.3 },
+        "mka": { "max": 37 },
+        "gdpvalAA": { "low": 1046, "medium": 1277, "high": 1358, "xhigh": 1384, "max": 1451 }
       }
     }
-  }
+  },
+  "evidenceSources": {
+    "frontierCodeAA": {
+      "label": "FrontierCode-AA 2.0 (%)",
+      "areas": [
+        "backend_coding",
+        "debugging_audit"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "terminalBench41": {
+      "label": "Terminal-Bench 4.1, AA run (%)",
+      "areas": [
+        "backend_coding",
+        "debugging_audit"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "webDevArena": {
+      "label": "WebDev Arena (Elo)",
+      "areas": [
+        "frontend_ui"
+      ],
+      "url": "https://www.benchleader.com/benchmarks/lmarena_webdev"
+    },
+    "aa3d": {
+      "label": "AA-3D v2 (Elo)",
+      "areas": [
+        "graphics_3d"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "automationBenchAA": {
+      "label": "AutomationBench-AA v1.5 (%)",
+      "areas": [
+        "workflows_orchestration"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "hleDiamond": {
+      "label": "HLE-Diamond (%)",
+      "areas": [
+        "architecture_reasoning",
+        "science_math"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "critPt": {
+      "label": "CritPt v2 (%)",
+      "areas": [
+        "architecture_reasoning",
+        "science_math"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "terminalBenchScience": {
+      "label": "Terminal-Bench-Science 0.1 (%)",
+      "areas": [
+        "science_math"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "frontierPhysics": {
+      "label": "FrontierPhysics (%)",
+      "areas": [
+        "science_math"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "arenaCreative": {
+      "label": "Arena creative writing (Elo)",
+      "areas": [
+        "writing"
+      ],
+      "url": "https://www.benchleader.com/benchmarks/lmarena_text_creative"
+    },
+    "arenaNonEnglish": {
+      "label": "Arena non-English text (Elo)",
+      "areas": [
+        "multilingual"
+      ],
+      "url": "https://www.benchleader.com/benchmarks/lmarena_text_non_english"
+    },
+    "gdpvalAA": {
+      "label": "GDPval-AA v2.1 (Elo)",
+      "areas": [
+        "office_documents"
+      ],
+      "url": "https://artificialanalysis.ai/evaluations/gdpval-aa"
+    },
+    "briefcaseAA": {
+      "label": "AA-Briefcase v1.1 (Elo)",
+      "areas": [
+        "office_documents"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "gdpPdf": {
+      "label": "GDP.pdf v1.1 (%)",
+      "areas": [
+        "office_documents"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "omniscienceAccuracy": {
+      "label": "AA-Omniscience v1.1 accuracy (%)",
+      "areas": [
+        "research_facts"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "omniscienceNonHallucination": {
+      "label": "AA-Omniscience v1.1 non-hallucination (%)",
+      "areas": [
+        "research_facts"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "mka": {
+      "label": "MKA (%)",
+      "areas": [
+        "vision"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "healthBenchPro": {
+      "label": "HealthBench Professional (%)",
+      "areas": [
+        "health"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "harveyLabAA": {
+      "label": "Harvey LAB-AA (%)",
+      "areas": [
+        "legal"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    },
+    "atlasFinanceAA": {
+      "label": "ATLAS-Finance-AA (%)",
+      "areas": [
+        "finance"
+      ],
+      "url": "https://artificialanalysis.ai/methodology/intelligence-benchmarking"
+    }
+  },
+  "areaScoreCaps": { "fast_iteration": 78 }
 }

@@ -5,9 +5,10 @@ Thanks for contributing to `t3-smart-router`! Keep the repository zero-dependenc
 ## Benchmark Update PRs
 
 1. **No invented numbers.** Every raw score added or updated in `data/model-benchmarks.json` must cite a public, verifiable source (Artificial Analysis, FrontierCode, Terminal-Bench, AutomationBench, LMArena/WebDev Arena, HLE-Diamond, official provider pricing/evals, etc.). Leave unknown fields as `null`.
-2. **Update `docs/BENCHMARKS.md`** in the same PR so the markdown snapshot stays in sync with `data/model-benchmarks.json`.
-3. **Keep defaults neutral.** Do not put personal `forcedEffort` pins or private overrides in `data/model-benchmarks.json`; document user overrides in `examples/smart-router.config.example.json` instead.
-4. **Update `updatedAt`** in `data/model-benchmarks.json` to the ISO timestamp of your verified check.
+2. **Never hand-assign area scores.** Add the published result to `models[slug].evidence[benchmarkId][effort]`, in the benchmark's own unit and at the effort that was measured. A new benchmark needs an `evidenceSources` entry with its areas and URL, and at least 8 models.
+3. **Update `docs/BENCHMARKS.md`** in the same PR so the markdown snapshot stays in sync with `data/model-benchmarks.json`.
+4. **Keep defaults neutral.** Do not put personal `forcedEffort` pins or private overrides in `data/model-benchmarks.json`; document user overrides in `examples/smart-router.config.example.json` instead.
+5. **Update `updatedAt`** in `data/model-benchmarks.json` to the ISO timestamp of your verified check.
 
 ## Testing New Provider Cache Formats
 

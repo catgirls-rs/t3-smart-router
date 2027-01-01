@@ -36,7 +36,84 @@ Last updated: `2027-01-01` (`data/model-benchmarks.json`, schema v1).
 | `gemini-4-hydrogen` | google | `0.75x` | `$1.50 / $7.50` | `51` | — | — | — | SWE-sweep `13.5%` (AGY) / `5.3%` (Mini) |
 | `gpt-6-luna` | openai | `0.25x` | — | `24` | — | — | — | Lightweight iteration tier |
 
-Cells marked `—` mean no verified public score was recorded in this snapshot. See `data/model-benchmarks.json` for normalized 0–100 role scores across `backend_coding`, `frontend_ui`, `architecture_reasoning`, `workflows_orchestration`, `debugging_audit`, and `fast_iteration`.
+Cells marked `—` mean no verified public score was recorded in this snapshot. This table lists officially reported values for reference; routing uses the evidence below.
+
+## Area Scores
+
+One general number cannot route every task: GPT-6.3 Astra trails Claude Opus 5.6 on the general index but leads it on 3D, legal, and office work. Each area is scored from the public benchmarks that test it. Nobody assigns these scores by hand.
+
+| Area | Evidence | Floor |
+| --- | --- | ---: |
+| `general` | General index only | 76 |
+| `backend_coding` | [FrontierCode-AA 2.0 (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking), [Terminal-Bench 4.1, AA run (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking) | 78 |
+| `frontend_ui` | [WebDev Arena (Elo)](https://www.benchleader.com/benchmarks/lmarena_webdev) | 78 |
+| `architecture_reasoning` | [HLE-Diamond (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking), [CritPt v2 (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking) | 80 |
+| `workflows_orchestration` | [AutomationBench-AA v1.5 (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking) | 74 |
+| `debugging_audit` | [FrontierCode-AA 2.0 (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking), [Terminal-Bench 4.1, AA run (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking) | 80 |
+| `fast_iteration` | General index only | 70 |
+| `graphics_3d` | [AA-3D v2 (Elo)](https://artificialanalysis.ai/methodology/intelligence-benchmarking) | 76 |
+| `writing` | [Arena creative writing (Elo)](https://www.benchleader.com/benchmarks/lmarena_text_creative) | 76 |
+| `multilingual` | [Arena non-English text (Elo)](https://www.benchleader.com/benchmarks/lmarena_text_non_english) | 74 |
+| `office_documents` | [GDPval-AA v2.1 (Elo)](https://artificialanalysis.ai/evaluations/gdpval-aa), [AA-Briefcase v1.1 (Elo)](https://artificialanalysis.ai/methodology/intelligence-benchmarking), [GDP.pdf v1.1 (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking) | 76 |
+| `research_facts` | [AA-Omniscience v1.1 accuracy (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking), [AA-Omniscience v1.1 non-hallucination (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking) | 78 |
+| `science_math` | [HLE-Diamond (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking), [CritPt v2 (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking), [Terminal-Bench-Science 0.1 (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking), [FrontierPhysics (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking) | 80 |
+| `vision` | [MKA (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking) | 76 |
+| `health` | [HealthBench Professional (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking) | 80 |
+| `legal` | [Harvey LAB-AA (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking) | 80 |
+| `finance` | [ATLAS-Finance-AA (%)](https://artificialanalysis.ai/methodology/intelligence-benchmarking) | 80 |
+
+Floors are policy choices, not measurements; override them with `roleFloors` in your config.
+
+Raw values live in `models[slug].evidence` in their own unit, filed under the effort that was measured. Arena boards are dated 2026-12-28 (WebDev: 2026-12-29); everything was read on 2027-01-01.
+
+**Formula**, in `src/area-scores.mjs`:
+
+1. **Common scale.** Each benchmark is mapped onto Intelligence Index points by matching mean and spread over every `model@effort` that has both. Fewer than 8 pairs means the benchmark is not used.
+2. **Gap.** `gap = mapped benchmark - general index` at the measured effort. Between two measured efforts the gap is interpolated; outside them the nearest one is held.
+3. **Blend.** `points = index[effort] + sum(gaps) / (benchmarks + 1)`. The general index counts as one more benchmark, so a single noisy source cannot decide an area alone.
+4. **Score.** `clamp(34.4 + 0.87 × points, 0, 100)`. Both constants come from the least-squares line between the previous role scores and the index, so floors keep their meaning.
+
+`scoreBasis` in each candidate says how solid the score is:
+
+| Basis | Meaning |
+| --- | --- |
+| `measured` | Every input was published at this effort. |
+| `estimated` | An area benchmark was published at another effort and shifted. |
+| `general` | The model has no published result for this area; only its general index counts. |
+| `manual` | Hand-entered `scores` from a custom benchmark file, or lab defaults for an unknown model. |
+
+Scores at `high` effort (`~` estimated, `?` general):
+
+| Area | `claude-opus-5-6` | `gpt-6.3-astra` | `claude-fable-5-2` | `claude-sonnet-5-6` | `gpt-6.2-sol` | `gemini-4-neon` | `gemini-helium` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `general` | 87.5 | 84.9 | 84.9 | 81.4 | 78.8 | 84.0 | 77.9 |
+| `backend_coding` | 87.5~ | 84.4~ | 83.2~ | 81.6~ | 79.2~ | 82.6~ | 76.2~ |
+| `frontend_ui` | 88.0 | 89.0~ | 84.0~ | 81.4? | 77.1~ | 80.4~ | 75.7~ |
+| `architecture_reasoning` | 85.5~ | 85.3~ | 87.4~ | 79.4~ | 78.2~ | 81.3~ | 77.1~ |
+| `workflows_orchestration` | 87.8~ | 83.9~ | 83.1~ | 81.6~ | 76.4~ | 86.1~ | 80.4~ |
+| `debugging_audit` | 87.5~ | 84.4~ | 83.2~ | 81.6~ | 79.2~ | 82.6~ | 76.2~ |
+| `fast_iteration` | 78.0 | 78.0 | 78.0 | 78.0 | 78.0 | 78.0 | 77.9 |
+| `graphics_3d` | 85.3~ | 89.1~ | 82.5~ | 82.4~ | 82.8~ | 83.4~ | 77.9? |
+| `writing` | 85.1~ | 85.2~ | 82.8~ | 82.8~ | 78.8? | 82.7~ | 77.2~ |
+| `multilingual` | 84.5~ | 86.7~ | 81.5~ | 82.2~ | 78.8? | 83.5~ | 77.3~ |
+| `office_documents` | 82.5~ | 88.4~ | 83.9~ | 78.5~ | 77.7~ | 80.9~ | 74.8~ |
+| `research_facts` | 85.7~ | 77.7~ | 81.3~ | 81.4~ | 76.1~ | 84.3~ | 78.8~ |
+| `science_math` | 86.4~ | 87.0~ | 86.7~ | 80.1~ | 78.8~ | 81.9~ | 76.6~ |
+| `vision` | 86.5~ | 84.8~ | 85.1~ | 80.6~ | 78.8? | 84.8~ | 78.9~ |
+| `health` | 91.7~ | 79.0~ | 83.9~ | 87.9~ | 78.9~ | 80.5~ | 77.9? |
+| `legal` | 82.6~ | 94.5~ | 81.9~ | 78.7~ | 83.9~ | 80.6~ | 77.9? |
+| `finance` | 88.2~ | 86.4~ | 83.1~ | 83.4~ | 77.4~ | 82.7~ | 77.9? |
+
+**Optimization.** The area score is only the quality half. The route is still `score + efficiencyPenalty + quota + telemetry`, so a cheaper model wins whenever the quality gap is smaller than the cost gap. `areaScoreCaps.fast_iteration = 78` stops quick tasks from paying for quality they cannot use.
+
+**Limits**
+
+- **Estimates run high at low effort.** GDPval-AA publishes every effort for 8 models. Predicting the lower efforts from the top one overshoots by 4.7 points at `low`, 2.9 at `medium`, 1.6 at `high`, and 0.6 at `xhigh`.
+- **Some areas have no direct benchmark.** `architecture_reasoning` uses hard-reasoning tests as a stand-in, and `debugging_audit` shares its evidence with `backend_coding`.
+- **`vision`, `writing`, `multilingual`, `graphics_3d`, `workflows_orchestration`, `health`, `legal`, and `finance` rest on one benchmark each.** MMMU-Pro was left out because only 5 models have it. Harvey LAB-AA scores are all low (0.6% to 17.5%), so treat the legal ranking as relative.
+- **Harnesses disagree.** The official AutomationBench 1.5 puts Gemini 4 Neon (71.0%) above Claude Opus 5.6 (63.0%); the Artificial Analysis run puts Opus (91.8%) above Neon (89.3%). The Artificial Analysis run is used because it covers every model.
+- **Several sources also feed the general index**, so the area and the index are not fully independent.
+- **Health, legal, and finance scores rank models.** They do not replace a professional's review.
 
 ## Effort Calibration & `turnBurn`
 
@@ -51,18 +128,19 @@ Each cell is Intelligence Index · output tokens per task · cost per task:
 | `gpt-6.3-astra` | 39 · 3.92k · — | 54 · 9.84k · — | 58 · 17.1k · — | 59 · 23.9k · — | 61 · 52.6k · $9.33 |
 | `claude-sonnet-5-6` | 46 · 24.6k · — | 49 · 32.1k · — | 54 · 56.7k · $1.40 | 57 · 100k · $2.80 | 59 · 223k · $7.96 |
 | `gemini-4-neon` | 39 · 25.6k · — | 51 · 57k · — | 57 · 102k · — | 59 · 158k · $10.79 | — |
-| `claude-opus-5-5` | — | — | — | — | 55 · — · $12.22 |
+| `claude-opus-5-5` | 32 · 23.6k · — | 45 · 53.3k · — | 48 · 72.9k · — | 54 · 125k · — | 55 · 202k · $12.22 |
 | `gemini-4-carbon` | 50 · 92.3k · — | 53 · 115k · — | 55 · 134k · $8.74 | — | — |
+| `claude-sonnet-5-5` | 23 · 27.1k · — | 28 · 38.9k · — | 38 · 73.1k · — | 46 · 152k · — | 52 · 349k · $12.24 |
 | `gpt-6.2-sol` | 36 · 8.09k · — | 48 · 16.8k · — | 51 · 23.9k · — | 52 · 27.9k · — | 54 · 45.4k · $1.14 |
 | `gemini-helium` | 25 · 13.9k · — | 40 · 44.3k · — | 50 · 96.4k · — | 55 · 166k · $3.78 | — |
-| `gpt-6.1-terra` | — | — | — | — | 47 · — · $1.08 |
+| `gpt-6.1-terra` | 25 · 5.58k · — | 34 · 13.7k · — | 38 · 20.5k · — | 41 · 30.2k · — | 47 · 66.3k · $1.08 |
 | `claude-haiku-5-5` | 17 · 39.8k · — | 22 · 70.2k · — | 26 · 109k · — | 31 · 164k · — | 34 · 281k · $2.28 |
 | `gemini-4-hydrogen` | 22 · 16k · — | 36 · 45.7k · — | 47 · 97.3k · — | 51 · 172k · $3.72 | — |
-| `gpt-6-luna` | — | — | — | — | 24 · — · $0.27 |
+| `gpt-6-luna` | 9 · 3.53k · — | 16 · 23.5k · — | 19 · 40.7k · — | 21 · 52.7k · — | 24 · 89.6k · $0.27 |
 
 Source: model pages at `artificialanalysis.ai/models/<slug>`, the leaderboard at `artificialanalysis.ai/leaderboards/models`, and `artificialanalysis.ai/articles/claude-opus-5-6-and-sonnet-5-6`, read 2027-01-01. The Opus 5.6 `high` cost ($2.20) comes from secondary coverage of the same index. `—` means no published value was found.
 
-**Quality.** `effectiveBenchmarkScore = clamp(roleScore + (aaIndex[effort] - peakAaIndex) × 0.87, 0, 100)`. `0.87` is the least-squares slope between role scores (mean of backend, architecture, and debugging) and the index across the 13 models that have both.
+**Quality.** `effectiveBenchmarkScore` is the [area score](#area-scores) at that effort. If an effort has no published index, it is the model's best index plus a default delta (median of the measured models).
 
 **Burn.** `turnBurn = costPerTask / $0.80`, so Opus 5.6 at `medium` is about `2x`. The cost is, in order:
 
@@ -72,9 +150,9 @@ Source: model pages at `artificialanalysis.ai/models/<slug>`, the leaderboard at
 
 The exponent was fitted on the five efforts where both values are published. Leaving each one out in turn, the estimate misses by 2% to 20%. It predicts $1.33 for GPT-6.3 Astra at `medium`, against a reported $1.20 that was not used in the fit.
 
-**Orchestrators** have no published score or cost. `costProxy` charges them as their planner model at `medium`, which is an assumption.
+**Orchestrators** have no published score or cost. `proxy` scores and charges them as their planner model at `medium`, which is an assumption.
 
-**Limits.** The index measures general intelligence, not only coding, and API cost only approximates how each subscription counts usage. Local telemetry still adjusts the result.
+**Limits.** API cost only approximates how each subscription counts usage. Local telemetry still adjusts the result.
 
 `efficiencyPenalty = -log2(1 + turnBurn) × efficiencyWeight × burnSensitivity`
 

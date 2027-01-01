@@ -236,7 +236,7 @@ if (cmd === "recommend") {
     const liveState = readLiveProviderState({ t3Home, configOverride: config });
     const uc =
       role === "auditor"
-        ? "debugging_audit"
+        ? plan.auditorUseCase
         : role === "quick"
           ? "fast_iteration"
           : role === "planner"

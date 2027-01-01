@@ -2,6 +2,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveAreaScore } from "./area-scores.mjs";
+
+export { calibrateBenchmarks, resolveAreaScore } from "./area-scores.mjs";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_BENCHMARKS_PATH = path.resolve(MODULE_DIR, "..", "data", "model-benchmarks.json");
@@ -11,13 +14,47 @@ const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
 export const USE_CASES = [
+  "general",
   "backend_coding",
   "frontend_ui",
   "architecture_reasoning",
   "workflows_orchestration",
   "debugging_audit",
   "fast_iteration",
+  "graphics_3d",
+  "writing",
+  "multilingual",
+  "office_documents",
+  "research_facts",
+  "science_math",
+  "vision",
+  "health",
+  "legal",
+  "finance",
 ];
+
+// Programming work is planned as architecture and audited as debugging. Any other area is planned
+// and audited by whoever is best at that area.
+const PLANNED_AS_ARCHITECTURE = new Set([
+  "backend_coding",
+  "debugging_audit",
+  "fast_iteration",
+  "graphics_3d",
+]);
+const AUDITED_AS_CODE = new Set([
+  ...PLANNED_AS_ARCHITECTURE,
+  "frontend_ui",
+  "architecture_reasoning",
+  "workflows_orchestration",
+]);
+
+export function plannerUseCaseFor(useCase) {
+  return PLANNED_AS_ARCHITECTURE.has(useCase) ? "architecture_reasoning" : useCase;
+}
+
+export function auditorUseCaseFor(useCase) {
+  return !useCase || AUDITED_AS_CODE.has(useCase) ? "debugging_audit" : useCase;
+}
 
 export const BUDGET_PROFILES = [
   "pro_balanced",
@@ -281,7 +318,7 @@ export function recordTelemetry(entry, opts = {}) {
   if (!Array.isArray(data.recent)) data.recent = [];
 
   const modelKey = `${entry.instanceId}/${entry.model}`;
-  const useCase = USE_CASES.includes(entry.useCase) ? entry.useCase : "backend_coding";
+  const useCase = USE_CASES.includes(entry.useCase) ? entry.useCase : "general";
   if (!data.stats[modelKey]) data.stats[modelKey] = {};
   if (!data.stats[modelKey][useCase]) {
     data.stats[modelKey][useCase] = {
@@ -332,6 +369,13 @@ export function recordTelemetry(entry, opts = {}) {
   return { recorded: true, countedInQuality, failureType, modelKey, useCase, bucket, telemetryPath };
 }
 
+// New readings replace old ones per benchmark and effort; the rest stay.
+function mergeEvidence(prev = {}, next = {}) {
+  const merged = { ...prev };
+  for (const [id, values] of Object.entries(next)) merged[id] = { ...prev[id], ...values };
+  return merged;
+}
+
 export function upsertBenchmarkModels(entries, statusOverride, opts = {}) {
   const config = opts.configOverride ?? readUserConfig(opts);
   const filePath = opts.benchmarksPath || config.benchmarksPath || DEFAULT_BENCHMARKS_PATH;
@@ -366,10 +410,11 @@ export function upsertBenchmarkModels(entries, statusOverride, opts = {}) {
       releasedAt: item.releasedAt ?? prev.releasedAt ?? nowIso.slice(0, 10),
       apiRefPer1M: item.apiRefPer1M ?? prev.apiRefPer1M ?? null,
       raw: { ...(prev.raw ?? {}), ...(item.raw ?? {}) },
-      scores,
     };
+    if (Object.keys(scores).length > 0) next.scores = scores;
     if (item.efforts ?? prev.efforts) next.efforts = item.efforts ?? prev.efforts;
-    if (item.costProxy ?? prev.costProxy) next.costProxy = item.costProxy ?? prev.costProxy;
+    if (item.evidence || prev.evidence) next.evidence = mergeEvidence(prev.evidence, item.evidence);
+    if (item.proxy ?? prev.proxy) next.proxy = item.proxy ?? prev.proxy;
     if (prev.forcedEffort && !item.forcedEffort) next.forcedEffort = prev.forcedEffort;
     else if (item.forcedEffort) next.forcedEffort = item.forcedEffort;
     if (item.notes ?? prev.notes) next.notes = item.notes ?? prev.notes;
@@ -390,11 +435,24 @@ function normalizeTaskText(task) {
     .replace(/\b(?:si\.error|iferror|iserror|isna|si\.nd|onerror)\b/g, " ");
 }
 
+// `\b` treats accented letters as boundaries, so word lists use Unicode-aware edges instead.
+function words(list) {
+  return new RegExp(`(?<![\\p{L}\\p{N}_])(?:${list.replaceAll("\\w", "[\\p{L}\\p{N}_]")})(?![\\p{L}\\p{N}_])`, "u");
+}
+
 export function classifyTaskType(task) {
   // Classify strictly on task text so repo paths like "acme-web" never bias toward frontend_ui.
   const text = normalizeTaskText(task);
 
+  // On a tie the earlier rule wins: what is being produced comes before its subject matter.
   const rules = [
+    {
+      useCase: "writing",
+      patterns: [
+        words("art[ií]culos?|articles?|ensayos?|essays?|cuentos?|short stor(?:y|ies)|poemas?|poems?|novelas?|novels?|gui[oó]n(?:es)?|screenplays?|newsletters?|blog posts?|entradas? de blog|comunicados?|press releases?|discursos?|speech"),
+        words("redacta\\w*|redacci[oó]n|copywriting|storytelling|ghostwrit\\w*|proofread\\w*|cartas?|cover letters?|tweets?|hilos?|captions?"),
+      ],
+    },
     {
       useCase: "debugging_audit",
       patterns: [
@@ -405,11 +463,41 @@ export function classifyTaskType(task) {
       ],
     },
     {
+      useCase: "multilingual",
+      patterns: [
+        words("traduc\\w*|traduzca\\w*|translat\\w*|subt[ií]tulos|subtitles"),
+        words("(?:al|del|into|from|to) (?:ingl[eé]s|espa[nñ]ol|franc[eé]s|portugu[eé]s|alem[aá]n|italiano|japon[eé]s|chino|english|spanish|french|portuguese|german|italian|japanese|chinese)"),
+      ],
+    },
+    {
+      useCase: "office_documents",
+      patterns: [
+        words("excel|xlsx|csv|pivot\\w*|spreadsheets?|hojas? de c[aá]lculo|power ?bi|google sheets"),
+        words("pdfs?|docx|word|pptx|powerpoint|slides?|diapositivas?|presentaci[oó]n(?:es)?|presentations?"),
+        words("informes?|memos?|actas?|minutes|hojas? de vida|curr[ií]culum|resume|cotizaci[oó]n(?:es)?|propuestas?|proposals?|invoice template"),
+      ],
+    },
+    {
+      useCase: "research_facts",
+      patterns: [
+        words("investiga(?:r|ci[oó]n)?|research|fuentes|sources|citations?|citas|bibliograf[ií]a|literature"),
+        words("fact[- ]?check\\w*|verifica(?:r)? (?:los )?(?:datos|hechos)|qui[eé]n (?:fue|es|invent[oó])|who (?:is|was|invented)|cu[aá]ndo|historia de|history of"),
+      ],
+    },
+    {
+      useCase: "graphics_3d",
+      patterns: [
+        words("3d|three\\.?js|webgl|webgpu|shaders?|blender|meshes|voxel"),
+        words("unity|unreal|godot|videojuegos?|video ?games?|gameplay|game engine"),
+      ],
+    },
+    {
       useCase: "backend_coding",
       patterns: [
         /\bbackend\b|\bapi\b|\bendpoint\b|\brest\b|\bgraphql\b|\bgrpc\b/,
         /\bpostgres\w*\b|\bsqlite\b|\bsql\b|\bprisma\b|\bdrizzle\b|\bmongo\w*\b|\bdatabase\b|\bbase de datos\b/,
-        /\bexcel\b|\bxlsx\b|\bcsv\b|\bpivot\w*\b|\bspreadsheet\b|\bdataset\b|\bdata analysis\b|\ban[aá]lisis de datos\b|\bpandas\b|\bdataframe\b|\bpower ?bi\b/,
+        /\bdataset\b|\bdata analysis\b|\ban[aá]lisis de datos\b|\bpandas\b|\bdataframe\b/,
+        words("c[oó]digo|cod(?:e|ing)|refactor\\w*|implement\\w*|funci[oó]n|functions?|script|m[oó]dulos?|modules?|librer[ií]a|library|cli|apps?|aplicaci[oó]n|typescript|javascript|tests?|sdk|compil\\w*|deploy\\w*|program(?:a|ar|aci[oó]n|ming)"),
         /\bpost\b|\bget\b|\bput\b|\bpatch\b|\bdelete\b|\bserver\b|\bservidor\b|\bnode\b|\bpython\b|\bjava\b|\bgolang\b|\brust\b|\bgradle\b/,
         /\bdocker\b|\bkubernetes\b|\bvps\b|\bnginx\b|\bssl\b|\bauth\b|\btoken\b|\bjwt\b|\bredis\b|\bmicroservice\w*\b|\bqueue\b/,
       ],
@@ -419,8 +507,8 @@ export function classifyTaskType(task) {
       patterns: [
         /\bfrontend\b|\bui\b|\bux\b|\bcss\b|\btailwind\b|\breact\b|\bvue\b|\bsvelte\b|\bnext\.?js\b|\bastro\b/,
         /\blanding\b|\bweb\b|\bdesign\b|\bdise[nñ]o\b|\bresponsive\b|\bmodal\b|\bdashboard\b|\bcatalogo\b|\bcatálogo\b/,
-        /\bcanvas\b|\bsvg\b|\bgsap\b|\bthree\.?js\b|\b3d\b|\banimation\b|\banimaci[oó]n\b|\bhtml\b/,
-        /\bpdf\b|\bscreenshot\b|\bcaptura\b|\bcomponente?\b|\bp[aá]gina\b|\bpage\b|\blayout\b|\btheme\b|\bchart\b/,
+        /\bcanvas\b|\bsvg\b|\bgsap\b|\banimation\b|\banimaci[oó]n\b|\bhtml\b/,
+        /\bscreenshot\b|\bcaptura\b|\bcomponente?\b|\bp[aá]gina\b|\bpage\b|\blayout\b|\btheme\b|\bchart\b/,
         /(?<![\p{L}\p{N}_])(?:buttons?|bot[oó]n(?:es)?|colou?rs?|padding|spacing)(?![\p{L}\p{N}_])/u,
       ],
     },
@@ -448,9 +536,44 @@ export function classifyTaskType(task) {
         /\bsmall\b|\bpeque[nñ]o\b|\btrivial\b|\bone[- ]?liner\b|\bcleanup\b|\bdocstring\b/,
       ],
     },
+    {
+      useCase: "vision",
+      patterns: [
+        words("im[aá]gen(?:es)?|images?|fotos?|photos?|fotograf[ií]as?|pictures?"),
+        words("ocr|escanead[oa]s?|scanned|handwrit\\w*|manuscritos?|diagram(?:a|as|s)?"),
+      ],
+    },
+    {
+      useCase: "legal",
+      patterns: [
+        words("legal(?:es)?|leyes|ley|law|abogad[oa]s?|lawyers?|jur[ií]dic[oa]s?|lawsuit|litigation"),
+        words("contratos?|contracts?|cl[aá]usulas?|clauses?|nda|tutela|derecho de petici[oó]n|t[eé]rminos y condiciones|terms of service"),
+      ],
+    },
+    {
+      useCase: "health",
+      patterns: [
+        words("salud|health|m[eé]dic[oa]s?|medical|cl[ií]nic[oa]s?|clinical|pacientes?|patients?"),
+        words("s[ií]ntomas?|symptoms?|enfermedad(?:es)?|diseases?|medicamentos?|medication|dosis|dosage|nutrici[oó]n|nutrition|rutina de (?:ejercicio|gimnasio)|workout"),
+      ],
+    },
+    {
+      useCase: "finance",
+      patterns: [
+        words("finan(?:zas|cier[oa]s?|ce|cial)|inversi[oó]n(?:es)?|invest(?:ment|ments|ing)|acciones|stocks?|portfolio"),
+        words("impuestos?|tax(?:es)?|contabilidad|accounting|balance general|balance sheet|flujo de caja|cash ?flow|presupuestos?|budget|valuation|valoraci[oó]n"),
+      ],
+    },
+    {
+      useCase: "science_math",
+      patterns: [
+        words("matem[aá]ticas?|math\\w*|ecuaci[oó]n(?:es)?|equations?|integral(?:es)?|derivadas?|derivatives?|teoremas?|theorems?|[aá]lgebra|c[aá]lculo|calculus|estad[ií]stica|statistics"),
+        words("f[ií]sica|physics|qu[ií]mica|chemistry|biolog[ií]a|biology|cient[ií]fic[oa]s?|scientific|termodin[aá]mica|thermodynamics"),
+      ],
+    },
   ];
 
-  let best = { useCase: "backend_coding", hits: 0 };
+  let best = { useCase: "general", hits: 0 };
   for (const rule of rules) {
     let hits = 0;
     for (const pat of rule.patterns) {
@@ -717,21 +840,6 @@ export function inferProvisionalProfile(slug, benchmarks) {
     xai: { backend_coding: 80, frontend_ui: 78, architecture_reasoning: 82, workflows_orchestration: 76, debugging_audit: 81, fast_iteration: 80 },
   };
 
-  const baseScores = templateSlug
-    ? models[templateSlug].scores
-    : (labDefaults[lab] ?? {
-        backend_coding: 78,
-        frontend_ui: 78,
-        architecture_reasoning: 78,
-        workflows_orchestration: 76,
-        debugging_audit: 78,
-        fast_iteration: 78,
-      });
-
-  const scores = {};
-  for (const uc of USE_CASES) {
-    scores[uc] = round1(clamp((baseScores[uc] ?? 75) + (templateSlug ? canaryBonus : 0), 0, 100));
-  }
 
   return {
     label: `${slug} (canary)`,
@@ -741,7 +849,8 @@ export function inferProvisionalProfile(slug, benchmarks) {
     status: "canary",
     templateUsed: templateSlug,
     isNewProvisional: true,
-    scores,
+    scoreBonus: templateSlug ? canaryBonus : 0,
+    ...(templateSlug ? {} : { scores: labDefaults[lab] ?? { general: 78 } }),
   };
 }
 
@@ -805,31 +914,25 @@ export function computeTelemetryAdjustment(telemetry, modelKey, useCase) {
 }
 
 const DEFAULT_EFFORT_CALIBRATION = {
-  rolePointsPerAaPoint: 0.87,
   usdPerBurnUnit: 0.8,
   costTokenExponent: 1.16,
-  defaultAaDeltas: { low: -15, medium: -7.5, high: -4, xhigh: -2.5, max: 0 },
   defaultTokenShares: { low: 0.14, medium: 0.18, high: 0.35, xhigh: 0.53, max: 1 },
 };
 
 /**
- * Quality delta and quota burn for one model at one effort.
+ * Quota burn for one model at one effort.
  * Published numbers win. A missing cost is scaled by output tokens from the nearest effort with a
  * published cost; `burnSource` says which path was used.
  */
-export function resolveEffortEvidence(modelSlug, effort, benchmarks = {}, baseCostIndex = 1.5) {
+export function resolveEffortBurn(modelSlug, effort, benchmarks = {}, baseCostIndex = 1.5) {
   const cal = { ...DEFAULT_EFFORT_CALIBRATION, ...(benchmarks.effortCalibration ?? {}) };
   const profile = benchmarks.models?.[modelSlug] ?? {};
   const efforts = profile.efforts ?? {};
   const own = efforts[effort];
 
-  const peakAa = Math.max(...Object.values(efforts).map((e) => e.aaIndex));
-  const aaDelta = own ? own.aaIndex - peakAa : (cal.defaultAaDeltas[effort] ?? 0);
-  const qualityDelta = round1(aaDelta * cal.rolePointsPerAaPoint);
-
   const toBurn = (usd) => round2(usd / cal.usdPerBurnUnit);
   if (typeof own?.costUsd === "number") {
-    return { qualityDelta, turnBurn: toBurn(own.costUsd), burnSource: "measured" };
+    return { turnBurn: toBurn(own.costUsd), burnSource: "measured" };
   }
 
   const share = cal.defaultTokenShares;
@@ -846,7 +949,6 @@ export function resolveEffortEvidence(modelSlug, effort, benchmarks = {}, baseCo
   if (anchors.length > 0) {
     const { costUsd, tokenRatio } = anchors[0];
     return {
-      qualityDelta,
       turnBurn: toBurn(costUsd * tokenRatio ** cal.costTokenExponent),
       burnSource: "estimated",
     };
@@ -855,7 +957,6 @@ export function resolveEffortEvidence(modelSlug, effort, benchmarks = {}, baseCo
   // No published cost: scale the API price index, which is anchored at medium effort.
   const ratio = (share[effort] ?? share.medium) / share.medium;
   return {
-    qualityDelta,
     turnBurn: round2(baseCostIndex * ratio ** cal.costTokenExponent),
     burnSource: "price-only",
   };
@@ -864,7 +965,7 @@ export function resolveEffortEvidence(modelSlug, effort, benchmarks = {}, baseCo
 export function evaluateBestEffortForModel({
   entry,
   modelSlug,
-  baseScore,
+  scoreAt,
   baseCostIndex,
   useCase,
   floor,
@@ -899,16 +1000,16 @@ export function evaluateBestEffortForModel({
     entry.effortOptionId && Array.isArray(entry.allowedEfforts) && entry.allowedEfforts.length > 0,
   );
   if (!hasSelector) {
-    const proxy = benchmarks.models?.[modelSlug]?.costProxy;
-    const turnBurn = proxy
-      ? resolveEffortEvidence(proxy.model, proxy.effort, benchmarks, baseCostIndex).turnBurn
-      : round2(baseCostIndex);
+    const proxy = benchmarks.models?.[modelSlug]?.proxy ?? { model: modelSlug, effort: "medium" };
+    const { turnBurn } = resolveEffortBurn(proxy.model, proxy.effort, benchmarks, baseCostIndex);
+    const { score, basis } = scoreAt(null);
     const efficiencyPenalty = round1(-Math.log2(1 + turnBurn) * profileCfg.efficiencyWeight * burnSensitivity);
     return {
       effort: "auto",
       options: [],
       turnBurn,
-      effectiveBenchmarkScore: round1(clamp(baseScore, 0, 100)),
+      effectiveBenchmarkScore: score,
+      scoreBasis: basis,
       efficiencyPenalty,
       burnSensitivity,
     };
@@ -958,8 +1059,8 @@ export function evaluateBestEffortForModel({
   }
 
   const evaluated = candidateEfforts.map((eff) => {
-    const { qualityDelta, turnBurn } = resolveEffortEvidence(modelSlug, eff, benchmarks, baseCostIndex);
-    const effectiveBenchmarkScore = round1(clamp(baseScore + qualityDelta, 0, 100));
+    const { turnBurn } = resolveEffortBurn(modelSlug, eff, benchmarks, baseCostIndex);
+    const { score: effectiveBenchmarkScore, basis: scoreBasis } = scoreAt(eff);
     const efficiencyPenalty = round1(-Math.log2(1 + turnBurn) * profileCfg.efficiencyWeight * burnSensitivity);
     const netValue = round1(effectiveBenchmarkScore + efficiencyPenalty);
     return {
@@ -967,6 +1068,7 @@ export function evaluateBestEffortForModel({
       options: [{ id: entry.effortOptionId, value: eff }],
       turnBurn,
       effectiveBenchmarkScore,
+      scoreBasis,
       efficiencyPenalty,
       burnSensitivity,
       netValue,
@@ -1023,9 +1125,13 @@ export function rankModelsForUseCase({
     );
     const isRestricted = disallowedByRole || disallowedByUseCase;
 
-    const peakScore = typeof profile.scores?.[useCase] === "number" ? profile.scores[useCase] : 75;
-    const fastTie = preferFast ? (profile.scores?.fast_iteration ?? 70) * 0.08 : 0;
-    const benchmarkScore = round1(peakScore + fastTie);
+    const scoringProfile = benchmarks.models?.[profile.templateUsed] ?? profile;
+    const scoreAt = (effort) => {
+      const { score, basis } = resolveAreaScore(scoringProfile, useCase, effort, benchmarks);
+      return { score: round1(clamp(score + (profile.scoreBonus ?? 0), 0, 100)), basis };
+    };
+    const offeredEfforts = entry.effortOptionId && entry.allowedEfforts?.length > 0 ? entry.allowedEfforts : [null];
+    const benchmarkScore = Math.max(...offeredEfforts.map((eff) => scoreAt(eff).score));
     const baseCostIndex = typeof profile.baseCostIndex === "number" ? profile.baseCostIndex : 1.5;
 
     const forcedEffort = config.forcedEfforts?.[entry.model] ?? profile.forcedEffort ?? null;
@@ -1033,7 +1139,7 @@ export function rankModelsForUseCase({
     const effPick = evaluateBestEffortForModel({
       entry,
       modelSlug: profile.templateUsed ?? entry.model,
-      baseScore: benchmarkScore,
+      scoreAt,
       baseCostIndex,
       useCase,
       floor,
@@ -1073,7 +1179,7 @@ export function rankModelsForUseCase({
 
     const reasonParts = [
       `${effPick.effort} (burn=${effPick.turnBurn}x, eff=${effPick.efficiencyPenalty})`,
-      `bench=${effPick.effectiveBenchmarkScore}/${benchmarkScore}`,
+      `bench=${effPick.effectiveBenchmarkScore}/${benchmarkScore}${effPick.scoreBasis === "measured" ? "" : ` ${effPick.scoreBasis}`}`,
       `quota=${quota.adjustment >= 0 ? "+" : ""}${quota.adjustment} (${entry.pool}:${pool?.weeklyUsed ?? 100}%w/${pool?.fiveHourUsed ?? 100}%5h, ${quota.detail})`,
     ];
     if (burstDetail) reasonParts.push(burstDetail);
@@ -1102,6 +1208,7 @@ export function rankModelsForUseCase({
       baseCostIndex,
       benchmarkScore,
       effectiveBenchmarkScore: effPick.effectiveBenchmarkScore,
+      scoreBasis: effPick.scoreBasis,
       efficiencyPenalty: effPick.efficiencyPenalty,
       quotaAdjustment: quota.adjustment,
       inFlightPenalty,
@@ -1360,7 +1467,7 @@ export function evaluateVerificationPolicy({
   const { confidence, highConfidence, telemetryCaution } = assessImplementerConfidence({
     implementer,
     telemetry,
-    useCase: implUseCase || detectedTaskType || "backend_coding",
+    useCase: implUseCase || detectedTaskType || "general",
     floor,
     policy,
   });
@@ -1375,7 +1482,7 @@ export function evaluateVerificationPolicy({
 
   const pickAuditor = (tier) => {
     const { ranked } = rankModelsForUseCase({
-      useCase: "debugging_audit",
+      useCase: auditorUseCaseFor(detectedTaskType ?? implUseCase),
       role: "auditor",
       liveState: { pools, catalog: liveState?.catalog ?? [] },
       benchmarks: benchmarks ?? {},
@@ -1555,12 +1662,8 @@ export function buildRoutingPlan({
       ? taskType
       : classifyTaskType(task);
 
-  const plannerUseCase =
-    detectedTaskType === "workflows_orchestration"
-      ? "workflows_orchestration"
-      : detectedTaskType === "frontend_ui"
-        ? "frontend_ui"
-        : "architecture_reasoning";
+  const plannerUseCase = plannerUseCaseFor(detectedTaskType);
+  const auditorUseCase = auditorUseCaseFor(detectedTaskType);
 
   const implUseCase = mode === "quick" ? "fast_iteration" : detectedTaskType;
 
@@ -1594,7 +1697,7 @@ export function buildRoutingPlan({
   const policy = resolveVerificationPolicy(benchmarks, config, verificationMode);
   const rankAuditors = (tier) =>
     rankModelsForUseCase({
-      useCase: "debugging_audit",
+      useCase: auditorUseCase,
       role: "auditor",
       liveState,
       benchmarks,
@@ -1667,6 +1770,7 @@ export function buildRoutingPlan({
     detectedTaskType,
     plannerUseCase,
     implUseCase,
+    auditorUseCase,
     avgWeeklyUsed: implRank.avgWeeklyUsed,
     pools: liveState.pools,
     newModelsDetected,

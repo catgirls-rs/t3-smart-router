@@ -4,7 +4,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+  USE_CASES,
   buildRoutingPlan,
+  calibrateBenchmarks,
   classifyTaskRisk,
   classifyTaskScope,
   classifyTaskType,
@@ -18,7 +20,8 @@ import {
   readLiveProviderState,
   readUserConfig,
   recordTelemetry,
-  resolveEffortEvidence,
+  resolveAreaScore,
+  resolveEffortBurn,
   resolveVerificationPolicy,
   scanModelRadar,
   upsertBenchmarkModels,
@@ -281,7 +284,7 @@ test("Bayesian telemetry persists inside isolated temp T3CODE_HOME and shifts sc
 test("classifyTaskType handles SI.ERROR/IFERROR and Excel/CSV analytics without audit false positive", () => {
   assert.equal(
     classifyTaskType("Solve Excel CSV workshop with SI.ERROR/IFERROR formulas and PivotTables"),
-    "backend_coding",
+    "office_documents",
   );
   assert.equal(
     classifyTaskType("Perform a strict OOXML and formula audit of Taller.xlsx"),
@@ -679,40 +682,149 @@ test("buildRoutingPlan attaches a verdict for the model that will do the work", 
   }
 });
 
+const BUNDLED = readBenchmarks({ configOverride: {} });
+const areaScore = (slug, area, effort) => resolveAreaScore(BUNDLED.models[slug], area, effort, BUNDLED);
+
 test("effort evidence is per model: Opus 5.6 keeps its quality at low, GPT-6.3 Astra does not", () => {
-  const benchmarks = readBenchmarks({ configOverride: {} });
-  const opus = resolveEffortEvidence("claude-opus-5-6", "low", benchmarks);
-  const astra = resolveEffortEvidence("gpt-6.3-astra", "low", benchmarks);
-  assert.ok(opus.qualityDelta > -6, `opus low ${opus.qualityDelta}`);
-  assert.ok(astra.qualityDelta < -15, `astra low ${astra.qualityDelta}`);
+  const drop = (slug) => areaScore(slug, "general", "max").score - areaScore(slug, "general", "low").score;
+  assert.ok(drop("claude-opus-5-6") < 6, `opus ${drop("claude-opus-5-6")}`);
+  assert.ok(drop("gpt-6.3-astra") > 15, `astra ${drop("gpt-6.3-astra")}`);
 });
 
 test("burn uses published cost, then a token-scaled estimate, then the price index", () => {
-  const benchmarks = readBenchmarks({ configOverride: {} });
-  assert.deepEqual(resolveEffortEvidence("claude-opus-5-6", "low", benchmarks), {
-    qualityDelta: -5.2, turnBurn: 1.78, burnSource: "measured",
-  });
+  assert.deepEqual(resolveEffortBurn("claude-opus-5-6", "low", BUNDLED), { turnBurn: 1.78, burnSource: "measured" });
 
-  const astra = resolveEffortEvidence("gpt-6.3-astra", "medium", benchmarks);
+  const astra = resolveEffortBurn("gpt-6.3-astra", "medium", BUNDLED);
   assert.equal(astra.burnSource, "estimated");
   const reportedBurn = 1.2 / 0.8;
   assert.ok(Math.abs(astra.turnBurn / reportedBurn - 1) < 0.2, `astra medium ${astra.turnBurn}`);
 
-  const unpublished = resolveEffortEvidence("claude-sonnet-5-5", "medium", benchmarks, 1);
+  const unpublished = resolveEffortBurn("some-new-model", "medium", BUNDLED, 1);
   assert.deepEqual([unpublished.turnBurn, unpublished.burnSource], [1, "price-only"]);
 });
 
-test("more effort never costs less or scores lower for any bundled model", () => {
-  const benchmarks = readBenchmarks({ configOverride: {} });
-  for (const [slug, profile] of Object.entries(benchmarks.models)) {
-    const efforts = profile.efforts ? Object.keys(profile.efforts) : [];
-    const steps = efforts.length > 1 ? efforts : ["low", "medium", "high", "xhigh", "max"];
-    const points = steps.map((eff) => resolveEffortEvidence(slug, eff, benchmarks, profile.baseCostIndex));
-    for (let i = 1; i < points.length; i += 1) {
-      assert.ok(points[i].turnBurn > points[i - 1].turnBurn, `${slug} burn at ${steps[i]}`);
-      assert.ok(points[i].qualityDelta >= points[i - 1].qualityDelta, `${slug} quality at ${steps[i]}`);
+test("more effort never costs less or scores lower, in any area, for any bundled model", () => {
+  for (const [slug, profile] of Object.entries(BUNDLED.models)) {
+    if (!profile.efforts) continue;
+    const efforts = Object.keys(profile.efforts);
+    for (let i = 1; i < efforts.length; i += 1) {
+      const [lower, higher] = [efforts[i - 1], efforts[i]];
+      assert.ok(
+        resolveEffortBurn(slug, higher, BUNDLED).turnBurn > resolveEffortBurn(slug, lower, BUNDLED).turnBurn,
+        `${slug} burn at ${higher}`,
+      );
+      for (const area of USE_CASES) {
+        assert.ok(
+          areaScore(slug, area, higher).score >= areaScore(slug, area, lower).score,
+          `${slug} ${area} at ${higher}`,
+        );
+      }
     }
   }
+});
+
+test("bundled evidence is complete: known areas, measured index, enough pairs, a floor per area", () => {
+  const maps = calibrateBenchmarks(BUNDLED);
+  for (const [id, source] of Object.entries(BUNDLED.evidenceSources)) {
+    assert.ok(maps[id], `${id} has too few pairs to calibrate`);
+    assert.match(source.url, /^https:/);
+    for (const area of source.areas) assert.ok(USE_CASES.includes(area), `${id}: ${area}`);
+  }
+  for (const [slug, model] of Object.entries(BUNDLED.models)) {
+    assert.equal(model.scores, undefined, `${slug} must not carry hand-entered scores`);
+    for (const [id, values] of Object.entries(model.evidence ?? {})) {
+      assert.ok(BUNDLED.evidenceSources[id], `${slug}: unknown benchmark ${id}`);
+      for (const effort of Object.keys(values)) assert.ok(model.efforts[effort], `${slug} ${id}@${effort}`);
+    }
+  }
+  for (const area of USE_CASES) assert.equal(typeof BUNDLED.roleFloors[area], "number", area);
+});
+
+test("area scores follow area benchmarks, not the general index", () => {
+  const at = (slug, area) => areaScore(slug, area, "max").score;
+  assert.ok(at("claude-opus-5-6", "general") > at("gpt-6.3-astra", "general"));
+  for (const area of ["graphics_3d", "legal", "office_documents"]) {
+    assert.ok(at("gpt-6.3-astra", area) > at("claude-opus-5-6", area), area);
+  }
+  for (const area of ["health", "workflows_orchestration", "research_facts"]) {
+    assert.ok(at("claude-opus-5-6", area) > at("gpt-6.3-astra", area), area);
+  }
+});
+
+test("area score calibrates by mean and spread, blends the index, and labels its basis", () => {
+  const indexes = [40, 44, 48, 52, 56, 60, 64, 68];
+  const benchmarks = {
+    evidenceSources: {
+      elo: { label: "Elo", areas: ["writing"] },
+      sparse: { label: "Sparse", areas: ["writing", "vision"] },
+    },
+    models: Object.fromEntries(indexes.map((aaIndex, i) => [
+      `m${i}`,
+      { efforts: { low: { aaIndex: aaIndex - 10 }, max: { aaIndex } }, evidence: { elo: { max: 1000 + aaIndex * 10 } } },
+    ])),
+  };
+  benchmarks.models.m0.evidence.sparse = { max: 1 };
+  const score = (model, area, effort) => resolveAreaScore(model, area, effort, benchmarks);
+
+  // A benchmark that agrees with the index changes nothing, and a shifted effort is an estimate.
+  assert.deepEqual(score(benchmarks.models.m5, "writing", "max"), { score: 86.6, basis: "measured" });
+  assert.deepEqual(score(benchmarks.models.m5, "writing", "low"), { score: 77.9, basis: "estimated" });
+  // 10 index points above its own index on the benchmark counts half: the index is the other vote.
+  const specialist = { efforts: { max: { aaIndex: 50 } }, evidence: { elo: { max: 1600 } } };
+  assert.equal(score(specialist, "writing", "max").score, 82.3);
+  // One reading cannot be calibrated, so the area falls back to the index.
+  assert.equal(calibrateBenchmarks(benchmarks).sparse, undefined);
+  assert.equal(score({ efforts: { max: { aaIndex: 50 } } }, "writing", "max").basis, "general");
+  // Older files with hand-entered scores keep working, including for areas they never listed.
+  assert.deepEqual(score({ scores: { backend_coding: 90, frontend_ui: 80 } }, "backend_coding", "max"), { score: 90, basis: "manual" });
+  assert.equal(score({ scores: { backend_coding: 90, frontend_ui: 80 } }, "writing", "max").score, 85);
+});
+
+test("classifyTaskType covers non-programming work in EN and ES and defaults to general", () => {
+  const cases = {
+    writing: ["Escribe un artículo sobre seguridad informática", "Write a cover letter for a design job"],
+    multilingual: ["Traduce este texto al inglés", "Translate the onboarding emails into French"],
+    office_documents: ["Haz un informe en Word con los resultados del trimestre", "Create a PowerPoint about climate change"],
+    research_facts: ["Investiga con fuentes quién inventó la radio", "Research the history of printing with citations"],
+    graphics_3d: ["Crear una escena 3D en Three.js con shaders", "Build a Godot video game"],
+    vision: ["Lee el texto de esta foto escaneada", "Describe what is in this image"],
+    legal: ["Revisa las cláusulas de este contrato de arriendo", "Draft an NDA"],
+    health: ["Arma una rutina de gimnasio", "Explain the symptoms of this disease"],
+    finance: ["Calcula impuestos y flujo de caja del negocio", "Value this stock portfolio"],
+    science_math: ["Resuelve esta integral de cálculo", "Prove this algebra theorem"],
+    general: ["Dame ideas para el cumpleaños de mi mamá", "What should I name my cat?"],
+    // The deliverable decides, not the subject it is about.
+    frontend_ui: ["Crear landing web para una clínica médica"],
+    backend_coding: ["Implementa la función de pagos", "Refactor the module and add tests"],
+  };
+  for (const [area, tasks] of Object.entries(cases)) {
+    for (const task of tasks) assert.equal(classifyTaskType(task), area, task);
+  }
+});
+
+test("quick work stops paying for quality past its cap; non-code work is audited in its own area", () => {
+  const efforts = ["low", "medium", "high", "xhigh", "max"];
+  const pool = { available: true, hasUsageLimits: true, fiveHourUsed: 5, weeklyUsed: 30, hoursToWeeklyReset: 90, paceDelta: 0 };
+  const base = {
+    configOverride: {},
+    telemetryOverride: { stats: {} },
+    liveStateOverride: {
+      checkedAt: new Date().toISOString(),
+      pools: { codex: pool, claudeAgent: pool },
+      catalog: [
+        { driver: "codex", instanceId: "codex", model: "gpt-6.2-sol", pool: "codex", effortOptionId: "reasoningEffort", allowedEfforts: efforts },
+        { driver: "claudeAgent", instanceId: "claudeAgent", model: "claude-opus-5-6", pool: "claudeAgent", effortOptionId: "effort", allowedEfforts: efforts },
+      ],
+    },
+  };
+  const code = buildRoutingPlan({ ...base, task: "Implement the payments API" });
+  assert.equal(code.implementer[0].model, "claude-opus-5-6");
+  assert.equal(code.quick[0].model, "gpt-6.2-sol");
+  assert.equal(code.auditorUseCase, "debugging_audit");
+
+  const contract = buildRoutingPlan({ ...base, task: "Draft an NDA" });
+  assert.equal(contract.implementer[0].model, "gpt-6.2-sol");
+  assert.deepEqual([contract.plannerUseCase, contract.auditorUseCase], ["legal", "legal"]);
 });
 
 test("Opus 5.6 drops to low once the 5h window is half used, and orchestrators pay their planner's cost", () => {
@@ -731,12 +843,15 @@ test("Opus 5.6 drops to low once the 5h window is half used, and orchestrators p
   assert.ok(pick("gemini-pro-orchestrator-neon", "antigravity:gemini", 10).turnBurn > 3);
 });
 
-test("upsertBenchmarkModels keeps per-effort evidence when an update omits it", () => {
+test("upsertBenchmarkModels merges new evidence and keeps what an update omits", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-sr-upsert-"));
   const benchmarksPath = path.join(dir, "bench.json");
   const efforts = { low: { aaIndex: 40, costUsd: 1 } };
-  fs.writeFileSync(benchmarksPath, JSON.stringify({ models: { x: { efforts, scores: {} } } }));
-  upsertBenchmarkModels([{ slug: "x", label: "X" }], "active", { benchmarksPath, configOverride: {} });
-  assert.deepEqual(JSON.parse(fs.readFileSync(benchmarksPath, "utf8")).models.x.efforts, efforts);
+  const evidence = { elo: { low: 1000 }, pct: { low: 50 } };
+  fs.writeFileSync(benchmarksPath, JSON.stringify({ models: { x: { efforts, evidence } } }));
+  upsertBenchmarkModels([{ slug: "x", label: "X", evidence: { elo: { max: 1200 } } }], "active", { benchmarksPath, configOverride: {} });
+  const saved = JSON.parse(fs.readFileSync(benchmarksPath, "utf8")).models.x;
+  assert.deepEqual(saved.efforts, efforts);
+  assert.deepEqual(saved.evidence, { elo: { low: 1000, max: 1200 }, pct: { low: 50 } });
   fs.rmSync(dir, { recursive: true, force: true });
 });
