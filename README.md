@@ -13,7 +13,7 @@ Ships as an **MCP server** (4 tools), a **CLI** (`t3-route`), and **2 optional d
 T3 Code's native fallback only switches from your default model to a fallback once a quota pool hits `100%`. When you juggle multiple subscriptions (Pro, Max, Codex, Antigravity, multi-account instances, or API-backed providers), that causes two problems:
 
 1. **Unbalanced quota burn** — one pool hits its 5-hour or weekly wall while another resets unused.
-2. **Overspending effort** — running frontier models at `xhigh`/`max` burns ~3–5.5× more quota per turn than `medium`/`high` even when benchmark accuracy barely changes.
+2. **Overspending effort** — `max` can cost several times more than `low` for a small gain, and the gain differs by model. Claude Opus 5.6 keeps 59 of its 65 index points at `low` for about an eighth of the cost, while GPT-6.3 Astra drops from 61 to 39. The router uses [published per-effort data](./docs/BENCHMARKS.md#effort-calibration--turnburn) for each model.
 
 `t3-smart-router` reads every ready provider cache in `$T3CODE_HOME/caches/*.json`, dynamically picks the optimal `(providerInstanceId, model, effort)` pair per subtask, equalizes usage across pools before resets, tracks local Bayesian outcomes, and alerts you when new models appear or benchmarks turn stale.
 

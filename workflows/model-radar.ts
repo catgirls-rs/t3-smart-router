@@ -38,6 +38,13 @@ const ScoreSetSchema = Schema.Struct({
   fast_iteration: Schema.Number,
 });
 
+const EffortEvidenceSchema = Schema.Struct({
+  effort: Schema.Literals(["low", "medium", "high", "xhigh", "max"]),
+  aaIndex: Schema.Number,
+  outputTokensK: Schema.NullOr(Schema.Number),
+  costUsd: Schema.NullOr(Schema.Number),
+});
+
 const ModelProposalSchema = Schema.Struct({
   slug: Schema.String,
   label: Schema.String,
@@ -46,12 +53,31 @@ const ModelProposalSchema = Schema.Struct({
   verdict: Schema.Literals(["adopt_now", "canary", "ignore"]),
   evidenceSummary: Schema.String,
   scores: ScoreSetSchema,
+  efforts: Schema.Array(EffortEvidenceSchema),
 });
 
 const ResearchReportSchema = Schema.Struct({
   summary: Schema.String,
   proposals: Schema.Array(ModelProposalSchema),
 });
+
+// The benchmark file keys evidence by effort and omits unpublished values.
+function toBenchmarkEntry({ efforts, ...proposal }) {
+  if (efforts.length === 0) return proposal;
+  return {
+    ...proposal,
+    efforts: Object.fromEntries(
+      efforts.map(({ effort, aaIndex, outputTokensK, costUsd }) => [
+        effort,
+        {
+          aaIndex,
+          ...(outputTokensK === null ? {} : { outputTokensK }),
+          ...(costUsd === null ? {} : { costUsd }),
+        },
+      ]),
+    ),
+  };
+}
 
 const PersistResultSchema = Schema.Struct({
   updatedAt: Schema.String,
@@ -148,12 +174,13 @@ workflow(
         modelList,
         "",
         "Look up Artificial Analysis Intelligence Index v5.1+, FrontierCode 2.0+, Terminal-Bench 4.1+, WebDev Arena Elo, AutomationBench 1.5+, and API pricing per 1M tokens.",
+        "For every reasoning effort with a published result, also record its Artificial Analysis index, output tokens per task (thousands), and cost per task (USD). Model pages list them at artificialanalysis.ai/models/<slug>. Use null for a missing token count or cost, and an empty efforts array when nothing is published.",
         "Apply the adoption policy:",
         "- adopt_now: beats the current role champion by >= +2.5 pts, or ties (>= -1.0 pt) with >= 30% lower cost/burn.",
         "- canary: incomplete data or near-tie without clear cost advantage (trial for 5 runs).",
         "- ignore: dominated without cost or quota advantage.",
         "",
-        "Return { summary, proposals: [{ slug, label, lab, tier, verdict, evidenceSummary, scores }] } with 0-100 scores across all 6 use cases.",
+        "Return { summary, proposals: [{ slug, label, lab, tier, verdict, evidenceSummary, scores, efforts: [{ effort, aaIndex, outputTokensK, costUsd }] }] } with 0-100 scores across all 6 use cases.",
       ].join("\n"),
     });
 
@@ -199,7 +226,7 @@ workflow(
     const persisted = yield* step(
       "persist-benchmarks",
       { returns: PersistResultSchema },
-      Effect.sync(() => upsertBenchmarkModels(actionable, statusToWrite)),
+      Effect.sync(() => upsertBenchmarkModels(actionable.map(toBenchmarkEntry), statusToWrite)),
     );
 
     return {
